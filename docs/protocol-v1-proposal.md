@@ -1,0 +1,76 @@
+# Relay HTTP v1 — implemented contract
+
+All examples assume HTTPS in production. The server itself is plain HTTP and defaults to 127.0.0.1:8080. Never expose bearer-token requests over public plaintext HTTP. The relay treats message/file payload bytes as opaque; clients must encrypt before sending.
+
+## Authentication
+
+Every process startup requires RELAY_ENROLLMENT_TOKEN (at least 32 bytes).
+
+POST /v1/mailboxes
+
+Header: X-Enrollment-Token: <operator-secret>
+
+Response 201 (shown once):
+
+    { "mailbox_id": "uuid", "read_token": "...", "write_token": "..." }
+
+The relay stores token hashes. Read and write tokens are separate 256-bit random bearer secrets. Do not log, share, or commit them.
+
+## Messages
+
+POST /v1/mailboxes/{mailbox_id}/messages (write token)
+
+    { "ciphertext_b64": "<base64url-no-padding ciphertext>" }
+
+- Non-empty decoded ciphertext, maximum 256 KiB. Each mailbox is capped at 1,000 pending messages and 64 MiB of pending message ciphertext; further sends return 429 until messages are acknowledged or expire.
+- Response 201: message_id, monotonic mailbox sequence, and expires_at (Unix seconds).
+- Expires seven days after acceptance.
+
+GET /v1/mailboxes/{mailbox_id}/messages?after={sequence}&limit={n} (matching mailbox read token)
+
+- limit defaults to 50 and is clamped to 1–100. Response has messages and next_cursor.
+- Store messages durably and advance/persist the cursor only after the client has safely handled returned messages. Acknowledgement deletes server ciphertext.
+
+POST /v1/messages/{message_id}/ack (recipient read token)
+
+- Deletes only when the token belongs to the mailbox that owns the message. Returns 204; missing/expired/already-deleted message returns 404.
+
+## Targeted file delivery
+
+POST /v1/files (sender write token)
+
+    { "total_size": 1, "recipients": ["recipient-mailbox-uuid"] }
+
+- total_size describes the encrypted byte stream, must be between 1 and 10 GiB.
+- recipients must be 1–1000 existing, unique mailbox IDs and cannot include the sender.
+- Response 201: file_id, chunk_size (8 MiB), chunk_count, expires_at. TTL starts now and is not extended by uploads.
+- Server necessarily sees selected mailbox IDs, ciphertext size and timing. Do not put filenames, plaintext descriptions or content keys in relay metadata. Send content keys only inside recipient-encrypted messages.
+
+GET /v1/files/{file_id}/status (sender or selected recipient read token)
+
+- uploaded_chunks contains each received chunk index, byte size and SHA-256. Sender additionally receives recipient IDs and their completion booleans; recipients cannot inspect the other recipients.
+- Missing indices are retried by the sender for resume.
+
+PUT /v1/files/{file_id}/chunks/{index} (sender write token)
+
+- Raw application/octet-stream body. All chunks except the final chunk must be exactly 8 MiB; final chunk must match declared total size.
+- Response includes chunk index, bytes and SHA-256. Identical retries succeed idempotently; different content for an existing index returns 409.
+
+GET /v1/files/{file_id}/chunks/{index} (sender or selected recipient read token)
+
+- Only explicitly selected recipients can download. A recipient cannot download again after acknowledging completion. Response body is raw ciphertext and X-Content-SHA256 is the stored chunk digest.
+
+POST /v1/files/{file_id}/complete (selected recipient read token)
+
+- Call only after all chunks are downloaded, verified, decrypted as appropriate, and saved durably on the device. Server requires all declared chunks to exist.
+- Each recipient completion revokes that recipient's access immediately. Shared object is deleted when every selected recipient completes. Response: completed and file_deleted.
+- A malicious client can lie about its local receipt; the server cannot prove decryption or durable storage.
+
+DELETE /v1/files/{file_id} (sender write token)
+
+- Immediately revokes all outstanding recipient access and removes stored chunk bytes. Returns 204. Data already downloaded cannot be remotely recalled.
+- Any uncompleted session is deleted after at most seven days.
+
+## Operational notes
+
+GET /healthz returns plain text ok. The process caps active file reservation at 12 GiB by default (configurable 10–1,024 GiB), pending message ciphertext at 64 MiB / 1,000 messages per mailbox, and concurrent requests at eight. These are coarse limits, not abuse-rate controls. Unknown or unauthorized file IDs deliberately return 404 in recipient paths to avoid confirming the existence of other people's files. The current version does not include rate limits or configurable disk quotas; keep the relay private/testing-only until safeguards are added.
