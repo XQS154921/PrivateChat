@@ -35,22 +35,6 @@ chmod o+r /usr/share/keyrings/caddy-stable-archive-keyring.gpg /etc/apt/sources.
 apt-get update
 apt-get install -y --no-install-recommends caddy
 
-log "Installing Rust and building the relay (this may take several minutes)"
-if [[ ! -x /root/.cargo/bin/rustup ]]; then
-  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-    | sh -s -- -y --profile minimal --default-toolchain 1.100.1
-fi
-export PATH="/root/.cargo/bin:$PATH"
-rustup toolchain install 1.100.1 --profile minimal
-
-build_dir="$(mktemp -d /tmp/private-chat-relay-build.XXXXXX)"
-cleanup() { rm -rf -- "$build_dir"; }
-trap cleanup EXIT
-git clone --depth 1 --branch main "$REPOSITORY" "$build_dir/source"
-cd "$build_dir/source"
-CARGO_BUILD_JOBS=1 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_LTO=false \
-  cargo build --locked --release -p private-chat-relay
-
 log "Installing the relay service and preserving its data/config if already present"
 if ! getent passwd "$SERVICE_USER" >/dev/null; then
   useradd --system --home "$DATA_DIR" --shell /usr/sbin/nologin "$SERVICE_USER"
@@ -58,7 +42,29 @@ fi
 install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 0750 "$DATA_DIR"
 install -d -o root -g "$SERVICE_USER" -m 0750 "$CONFIG_DIR"
 install -d -o root -g root -m 0755 "$INSTALL_DIR"
-install -o root -g root -m 0755 target/release/private-chat-relay "$INSTALL_DIR/private-chat-relay"
+
+built_relay=0
+if [[ ! -x "$INSTALL_DIR/private-chat-relay" ]]; then
+  log "Building the relay (first install only; this may take several minutes)"
+  if [[ ! -x /root/.cargo/bin/rustup ]]; then
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+      | sh -s -- -y --profile minimal --default-toolchain 1.100.1
+  fi
+  export PATH="/root/.cargo/bin:$PATH"
+  rustup toolchain install 1.100.1 --profile minimal
+
+  build_dir="$(mktemp -d /tmp/private-chat-relay-build.XXXXXX)"
+  cleanup() { rm -rf -- "$build_dir"; }
+  trap cleanup EXIT
+  git clone --depth 1 --branch main "$REPOSITORY" "$build_dir/source"
+  cd "$build_dir/source"
+  CARGO_BUILD_JOBS=1 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_LTO=false \
+    cargo build --locked --release -p private-chat-relay
+  install -o root -g root -m 0755 target/release/private-chat-relay "$INSTALL_DIR/private-chat-relay"
+  built_relay=1
+else
+  log "Existing relay binary found; skipping the Rust rebuild"
+fi
 
 if [[ ! -f "$CONFIG_DIR/relay.env" ]]; then
   token="$(openssl rand -hex 32)"
@@ -70,13 +76,55 @@ if [[ ! -f "$CONFIG_DIR/relay.env" ]]; then
   unset token
 fi
 
-install -o root -g root -m 0644 "$build_dir/source/deploy/private-chat-relay.service" \
-  /etc/systemd/system/private-chat-relay.service
+cat > /etc/systemd/system/private-chat-relay.service <<'EOF'
+[Unit]
+Description=Private Chat Rust Relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=private-chat-relay
+Group=private-chat-relay
+EnvironmentFile=/etc/private-chat-relay/relay.env
+WorkingDirectory=/var/lib/private-chat-relay
+ExecStart=/opt/private-chat-relay/private-chat-relay
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+ReadWritePaths=/var/lib/private-chat-relay
+
+[Install]
+WantedBy=multi-user.target
+EOF
 systemctl daemon-reload
-systemctl enable --now private-chat-relay
-systemctl restart private-chat-relay
-curl --fail --silent --show-error http://127.0.0.1:8080/healthz >/dev/null \
-  || fail "Relay did not pass its local health check; inspect journalctl -u private-chat-relay."
+systemctl enable private-chat-relay
+if [[ "$built_relay" -eq 1 ]] || ! systemctl is-active --quiet private-chat-relay; then
+  if systemctl is-active --quiet private-chat-relay; then
+    systemctl restart private-chat-relay
+  else
+    systemctl start private-chat-relay
+  fi
+fi
+local_healthy=0
+for _ in $(seq 1 30); do
+  if curl --fail --silent --show-error --max-time 3 http://127.0.0.1:8080/healthz 2>/dev/null | grep -qx 'ok'; then
+    local_healthy=1
+    break
+  fi
+  sleep 1
+done
+[[ "$local_healthy" -eq 1 ]] || fail "Relay did not pass its local health check; inspect journalctl -u private-chat-relay."
 
 if [[ -f /etc/caddy/Caddyfile ]]; then
   cp -a /etc/caddy/Caddyfile "/etc/caddy/Caddyfile.backup.$(date -u +%Y%m%dT%H%M%SZ)"
