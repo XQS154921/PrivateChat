@@ -36,7 +36,10 @@ jobs:
           npx tauri build --bundles nsis,msi --ci 2>&1 | Tee-Object -FilePath $logPath
           $buildExit = $LASTEXITCODE
           if ($buildExit -ne 0) {
-            Get-Content $logPath -Tail 60 | ForEach-Object { Write-Output ("::error title=tauri build::{0}" -f $_) }
+            $diagnostics = Get-Content $logPath | Where-Object { $_ -match '(?i)(^error|fatal error|failed|could not|not found|link\.exe|MSB\d{4}|exit code)' }
+            if (-not $diagnostics) { $diagnostics = Get-Content $logPath -Tail 20 }
+            $summary = ($diagnostics -join ' | ')
+            Write-Output ("::error title=tauri build diagnostics::{0}" -f $summary)
             exit $buildExit
           }
       - uses: actions/upload-artifact@v7
