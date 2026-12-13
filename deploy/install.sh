@@ -132,6 +132,7 @@ fi
 cat > /etc/caddy/Caddyfile <<EOF
 {
     acme_ca https://acme-v02.api.letsencrypt.org/directory
+    default_sni ${RELAY_IP}
 }
 
 ${RELAY_IP} {
