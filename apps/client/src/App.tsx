@@ -208,6 +208,13 @@ function App() {
     try { await navigator.clipboard.writeText(invite); setNotice("已复制我的地址卡"); }
     catch { setNotice("请长按或选中地址卡手动复制"); }
   };
+  async function handleContactRequest(peerId: string, accept: boolean) {
+    try {
+      await call(accept ? "accept_contact_request" : "reject_contact_request", { peer: peerId });
+      await refresh();
+      if (accept) { changePeer(peerId); setNotice("已添加为待核验联系人，请核对安全码后再聊天"); }
+    } catch (e) { failed(e); }
+  }
   if (loading) return <main className="loading-screen"><MessageCircle size={22} />正在打开本机空间…</main>;
   return <div className={`app-shell ${mobileOpen ? "mobile-chat-open" : ""}`}>
     <aside className="sidebar" aria-label="联系人列表">
@@ -217,6 +224,14 @@ function App() {
         <div className="server-copy"><strong>{preview ? "界面预览" : offline ? "暂时离线 · 自动重连中" : configured ? "自建中继" : "尚未连接"}</strong><span title={snapshot.relayUrl ?? ""}>{preview ? "演示数据仅保留在此页面" : snapshot.relayUrl ?? "先连接你的中继服务"}</span></div>
         <button className="icon-button" aria-label="服务器设置" onClick={device}><Settings2 size={18}/></button>
       </div>
+      {snapshot.requests.length > 0 && <section className="friend-requests" aria-label="好友申请">
+        <div className="friend-requests-title"><UserPlus size={14}/><span>好友申请</span><b>{snapshot.requests.length}</b></div>
+        {snapshot.requests.map(request => <div className="friend-request" key={request.mailboxId}>
+          <div className="friend-request-name"><span className="avatar avatar-2">{first(request.displayName)}</span><strong>{request.displayName}</strong></div>
+          <p>收到一张加密申请。接受后仍需与对方核对安全码，才能聊天。</p>
+          <div><button className="request-accept" onClick={() => void handleContactRequest(request.mailboxId, true)}>接受并核验</button><button className="request-reject" onClick={() => void handleContactRequest(request.mailboxId, false)}>忽略</button></div>
+        </div>)}
+      </section>}
       <div className="sidebar-section-title"><span>聊天</span><button className="icon-button add-button" aria-label="添加联系人" onClick={add}><Plus size={18}/></button></div>
       <div className="search-box"><Search size={16}/><input aria-label="搜索联系人" value={query} onChange={e => setQuery(e.target.value)} placeholder="搜索联系人"/>{query && <button className="search-clear" aria-label="清除搜索" onClick={() => setQuery("")}><X size={15}/></button>}</div>
       <div className="contact-list">

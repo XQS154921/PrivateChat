@@ -14,7 +14,8 @@ use uuid::Uuid;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 const VERSION: &[u8] = b"PrivateChat/2/HPKE-Auth";
-const HEADER: usize = 3 + 16 + 32;
+const HEADER_V2: usize = 3 + 16 + 32;
+const HEADER_V3: usize = 3 + 16 + 32 + 32;
 type Secret = <Suite as Kem>::PrivateKey;
 type Public = <Suite as Kem>::PublicKey;
 
@@ -99,7 +100,7 @@ impl Identity {
     ) -> Result<Vec<u8>> {
         if own == recipient.id
             || plaintext.is_empty()
-            || plaintext.len() > MAX_MESSAGE_BYTES - HEADER - 16
+            || plaintext.len() > MAX_MESSAGE_BYTES - HEADER_V3 - 16
         {
             return Err(CryptoError::Invalid);
         }
@@ -116,9 +117,11 @@ impl Identity {
             &mut rand::rng(),
         )
         .map_err(|_| CryptoError::Invalid)?;
+        let public = Suite::sk_to_pk(&secret).to_bytes();
         Ok([
-            b"PC2".as_slice(),
+            b"PC3".as_slice(),
             own.as_bytes(),
+            public.as_slice(),
             enc.to_bytes().as_slice(),
             &body,
         ]
@@ -126,18 +129,49 @@ impl Identity {
     }
     /// This untrusted routing hint only selects a locally pinned key for `open`.
     pub fn sender_hint(packet: &[u8]) -> Result<Uuid> {
-        if !(HEADER + 17..=MAX_MESSAGE_BYTES).contains(&packet.len()) || !packet.starts_with(b"PC2")
-        {
+        let header = if packet.starts_with(b"PC3") {
+            HEADER_V3
+        } else if packet.starts_with(b"PC2") {
+            HEADER_V2
+        } else {
+            return Err(CryptoError::Invalid);
+        };
+        if !(header + 16..=MAX_MESSAGE_BYTES).contains(&packet.len()) {
             return Err(CryptoError::Invalid);
         }
         Uuid::from_slice(&packet[3..19]).map_err(|_| CryptoError::Invalid)
+    }
+    /// PC3 carries the sender's public key so an uncontacted recipient can
+    /// decrypt and display a connection request. It remains untrusted until
+    /// the user compares the safety code out of band.
+    pub fn sender_public_hint(packet: &[u8]) -> Result<Option<[u8; 32]>> {
+        Self::sender_hint(packet)?;
+        if packet.starts_with(b"PC3") {
+            Ok(Some(
+                packet[19..51]
+                    .try_into()
+                    .map_err(|_| CryptoError::Invalid)?,
+            ))
+        } else {
+            Ok(None)
+        }
     }
     pub fn open(&self, own: Uuid, sender: Address, origin: &str, packet: &[u8]) -> Result<Vec<u8>> {
         if own == sender.id || Self::sender_hint(packet)? != sender.id {
             return Err(CryptoError::Invalid);
         }
         let public = Public::from_bytes(&sender.public_key).map_err(|_| CryptoError::Invalid)?;
-        let enc = <Suite as Kem>::EncappedKey::from_bytes(&packet[19..HEADER])
+        let (header, enc_start) = if packet.starts_with(b"PC3") {
+            if packet.get(19..51) != Some(sender.public_key.as_slice()) {
+                return Err(CryptoError::Invalid);
+            }
+            (HEADER_V3, 51)
+        } else if packet.starts_with(b"PC2") {
+            (HEADER_V2, 19)
+        } else {
+            return Err(CryptoError::Invalid);
+        };
+        let enc = <Suite as Kem>::EncappedKey::from_bytes(&packet[enc_start..header])
             .map_err(|_| CryptoError::Invalid)?;
         let info = context(sender, self.address(own), origin);
         hpke::single_shot_open::<ChaCha20Poly1305, HkdfSha256, Suite>(
@@ -145,7 +179,7 @@ impl Identity {
             &self.key(),
             &enc,
             &info,
-            &packet[HEADER..],
+            &packet[header..],
             b"PC2",
         )
         .map_err(|_| CryptoError::Invalid)
@@ -295,6 +329,11 @@ mod tests {
             alice.safety_code(c.address(bob.id), "relay")
         );
         assert_eq!(b.open(bob.id, alice, "relay", &wire).unwrap(), text);
+        let hinted = Address {
+            id: Identity::sender_hint(&wire).unwrap(),
+            public_key: Identity::sender_public_hint(&wire).unwrap().unwrap(),
+        };
+        assert_eq!(b.open(bob.id, hinted, "relay", &wire).unwrap(), text);
         assert!(c.open(bob.id, alice, "relay", &wire).is_err());
         assert!(b.open(bob.id, c.address(alice.id), "relay", &wire).is_err());
         assert!(b.open(bob.id, alice, "different", &wire).is_err());

@@ -54,6 +54,14 @@ async fn add_contact(runtime: Runtime<'_>, invite: String, nickname: String) -> 
     runtime.add_contact(&invite, &nickname).map_err(explain)
 }
 #[tauri::command]
+async fn accept_contact_request(runtime: Runtime<'_>, peer: String) -> Reply<()> {
+    runtime.accept_contact_request(&peer).map_err(explain)
+}
+#[tauri::command]
+async fn reject_contact_request(runtime: Runtime<'_>, peer: String) -> Reply<()> {
+    runtime.reject_contact_request(&peer).map_err(explain)
+}
+#[tauri::command]
 async fn verify(runtime: Runtime<'_>, peer: String, code: String) -> Reply<()> {
     runtime.verify(&peer, &code).map_err(explain)
 }
@@ -235,6 +243,8 @@ pub fn run() {
             enroll_device,
             make_invite,
             add_contact,
+            accept_contact_request,
+            reject_contact_request,
             verify,
             poll_inbox,
             history,

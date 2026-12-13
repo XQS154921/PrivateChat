@@ -39,6 +39,16 @@ button:disabled { cursor: not-allowed !important; }
 .icon-button:active:not(:disabled) { transform: scale(.96); }
 .mobile-menu, .mobile-back { display: none; }
 .server-card { display: flex; align-items: center; gap: 10px; margin: 17px 14px 23px; padding: 11px 9px 11px 11px; border: 1px solid #e8eeeb; border-radius: 13px; background: #fff; }
+.friend-requests { margin: -10px 14px 16px; border: 1px solid #dce9e2; border-radius: 12px; background: #f9fcfa; overflow: hidden; }
+.friend-requests-title { display: flex; align-items: center; gap: 7px; padding: 10px 11px 7px; color: #34765e; font-size: 11px; font-weight: 700; }
+.friend-requests-title b { display: grid; min-width: 18px; height: 18px; margin-left: auto; place-items: center; border-radius: 9px; background: #e5f0ea; font-size: 10px; }
+.friend-request { padding: 8px 11px 11px; border-top: 1px solid #e8efeb; }
+.friend-request-name { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.friend-request-name .avatar { width: 28px; height: 28px; }
+.friend-request p { margin: 7px 0; color: #66736f; font-size: 10px; line-height: 1.5; }
+.request-accept, .request-reject { padding: 5px 8px; border: 0; border-radius: 6px; font-size: 10px; cursor: pointer; }
+.request-accept { background: #34765e; color: #fff; }
+.request-reject { margin-left: 6px; background: #eef2ef; color: #5a6861; }
 .server-icon { display: grid; flex: 0 0 33px; width: 33px; height: 33px; place-items: center; border-radius: 10px; background: #f1f4f3; color: #596660; }
 .server-icon.is-ready { color: var(--green); background: var(--green-soft); }
 .server-copy { flex: 1; gap: 4px; overflow: hidden; }

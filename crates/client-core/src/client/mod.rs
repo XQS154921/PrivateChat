@@ -99,6 +99,14 @@ pub struct Contact {
     pub time: i64,
     pub unread: u32,
 }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContactRequest {
+    pub mailbox_id: String,
+    pub display_name: String,
+    pub code: String,
+    pub time: i64,
+}
 #[derive(Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
@@ -106,6 +114,7 @@ pub struct Snapshot {
     pub display_name: Option<String>,
     pub mailbox_id: Option<String>,
     pub contacts: Vec<Contact>,
+    pub requests: Vec<ContactRequest>,
     pub pending: usize,
 }
 
@@ -132,7 +141,7 @@ impl Client {
                 db.execute_batch("BEGIN IMMEDIATE")?;
                 let migration = (|| -> rusqlite::Result<()> {
                     db.execute_batch(include_str!("schema.sql"))?;
-                    db.pragma_update(None, "user_version", 1)?;
+                    db.pragma_update(None, "user_version", 2)?;
                     db.execute_batch("COMMIT")?;
                     Ok(())
                 })();
@@ -141,7 +150,20 @@ impl Client {
                     return Err(error.into());
                 }
             }
-            1 => (),
+            1 => {
+                db.execute_batch("BEGIN IMMEDIATE")?;
+                let migration = (|| -> rusqlite::Result<()> {
+                    db.execute_batch(include_str!("schema.sql"))?;
+                    db.pragma_update(None, "user_version", 2)?;
+                    db.execute_batch("COMMIT")?;
+                    Ok(())
+                })();
+                if let Err(error) = migration {
+                    let _ = db.execute_batch("ROLLBACK");
+                    return Err(error.into());
+                }
+            }
+            2 => (),
             _ => return Err(Error::Input("客户端数据库版本较新，请更新本机应用")),
         }
         let existing: Option<Vec<u8>> = db
@@ -236,7 +258,33 @@ impl Client {
         if changed == 0 {
             return Err(Error::Input("该信箱的公钥发生变化，已拒绝覆盖原身份"));
         }
+        self.db()?.execute(
+            "INSERT INTO contact_requests(peer,label,public,direction,created_at) VALUES(?,?,?,'out',?) ON CONFLICT(peer) DO UPDATE SET label=excluded.label,public=excluded.public,direction='out',created_at=excluded.created_at",
+            params![id, me.account.name, card.address.public_key.as_slice(), now()],
+        )?;
         Ok(id)
+    }
+    pub fn accept_contact_request(&self, peer: &str) -> Result<()> {
+        let db = self.db()?;
+        let (label, public): (String, Vec<u8>) = db
+            .query_row(
+                "SELECT label,public FROM contact_requests WHERE peer=? AND direction='in'",
+                [peer],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .ok_or(Error::Input("该好友申请不存在或已处理"))?;
+        db.execute(
+            "INSERT INTO contacts(peer,label,public,verified) VALUES(?,?,?,0) ON CONFLICT(peer) DO NOTHING",
+            params![peer, label, public],
+        )?;
+        db.execute("DELETE FROM contact_requests WHERE peer=?", [peer])?;
+        Ok(())
+    }
+    pub fn reject_contact_request(&self, peer: &str) -> Result<()> {
+        self.db()?
+            .execute("DELETE FROM contact_requests WHERE peer=?", [peer])?;
+        Ok(())
     }
     fn address(db: &Connection, peer: &str, verified: bool) -> Result<Address> {
         let public_key = db
@@ -286,11 +334,39 @@ impl Client {
             [],
             |r| r.get(0),
         )?;
+        let mut request_stmt = db.prepare(
+            "SELECT peer,label,public,created_at FROM contact_requests WHERE direction='in' ORDER BY created_at DESC",
+        )?;
+        let request_rows = request_stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Vec<u8>>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        })?;
+        let mut requests = Vec::new();
+        for row in request_rows {
+            let (mailbox_id, display_name, public_key, time) = row?;
+            let address = Address {
+                id: Uuid::parse_str(&mailbox_id).map_err(|_| Error::Input("无效的好友申请"))?,
+                public_key: public_key
+                    .try_into()
+                    .map_err(|_| Error::Input("无效的好友申请"))?,
+            };
+            requests.push(ContactRequest {
+                mailbox_id,
+                display_name,
+                code: me.code(address),
+                time,
+            });
+        }
         Ok(Snapshot {
             relay_url: Some(me.account.origin.clone()),
             display_name: Some(me.account.name.clone()),
             mailbox_id: Some(me.account.mailbox.mailbox_id.clone()),
             contacts,
+            requests,
             pending,
         })
     }

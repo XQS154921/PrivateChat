@@ -11,13 +11,16 @@ pub struct Message {
     pub file: Option<FileView>,
 }
 #[derive(Serialize, Deserialize)]
-struct Envelope {
-    mid: Uuid,
-    content: Content,
+pub(super) struct Envelope {
+    pub(super) mid: Uuid,
+    pub(super) content: Content,
 }
 #[derive(Serialize, Deserialize)]
 pub(super) enum Content {
     Text(String),
+    ContactRequest {
+        display_name: String,
+    },
     File {
         remote: Uuid,
         descriptor: Attachment,
@@ -143,26 +146,75 @@ impl Client {
         db.execute("INSERT INTO messages(peer,mid,mine,body,at,state,file,unread,expires) VALUES(?,?,0,? ,?,'received',?,1,?)",params![peer,mid,body,now(),file,now()+7*86400])?;
         Ok(true)
     }
+    fn receive_contact_request(
+        db: &Connection,
+        me: &Session,
+        peer: &str,
+        packet: &[u8],
+    ) -> Result<bool> {
+        if db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM contacts WHERE peer=?) OR EXISTS(SELECT 1 FROM contact_requests WHERE peer=? AND direction='in')",
+            params![peer, peer], |r| r.get::<_, bool>(0),
+        )? {
+            return Ok(false);
+        }
+        let Some(public_key) = Identity::sender_public_hint(packet)? else {
+            return Ok(false);
+        };
+        let id = Uuid::parse_str(peer).map_err(|_| Error::Input("无效的好友申请"))?;
+        if id == me.address.id {
+            return Ok(false);
+        }
+        let sender = crate::crypto::Address { id, public_key };
+        let Ok(plain) = me
+            .account
+            .identity
+            .open(me.address.id, sender, &me.account.origin, packet)
+        else {
+            return Ok(false);
+        };
+        let Ok(envelope) = serde_json::from_slice::<Envelope>(&plain) else {
+            return Ok(false);
+        };
+        let Content::ContactRequest { display_name } = envelope.content else {
+            return Ok(false);
+        };
+        let Ok(display_name) = super::name(&display_name) else {
+            return Ok(false);
+        };
+        db.execute(
+            "INSERT OR IGNORE INTO contact_requests(peer,label,public,direction,created_at) VALUES(?,?,?,'in',?)",
+            params![peer, display_name, public_key.as_slice(), now()],
+        )?;
+        Ok(true)
+    }
     fn process_pending(&self, me: &Session) -> Result<usize> {
         let mut db = self.db()?;
         let tx = db.transaction()?;
         tx.execute("DELETE FROM pending WHERE expires<=?", [now()])?;
         let packets = {
-            let mut q=tx.prepare("SELECT p.id,p.peer,p.packet FROM pending p JOIN contacts c ON p.peer=c.peer AND c.verified=1 WHERE packet IS NOT NULL ORDER BY p.rowid LIMIT 32")?;
+            let mut q=tx.prepare("SELECT p.id,p.peer,p.packet,EXISTS(SELECT 1 FROM contacts c WHERE c.peer=p.peer),EXISTS(SELECT 1 FROM contacts c WHERE c.peer=p.peer AND c.verified=1) FROM pending p WHERE packet IS NOT NULL ORDER BY p.rowid LIMIT 32")?;
             let rows = q.query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, Vec<u8>>(2)?,
+                    r.get::<_, bool>(3)?,
+                    r.get::<_, bool>(4)?,
                 ))
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
         let mut added = 0;
-        for (id, peer, packet) in packets {
+        for (id, peer, packet, exists, verified) in packets {
             // Reject unauthenticated data without blocking other senders' queues.
-            added += usize::from(Self::receive(&tx, me, &peer, &packet)?);
-            tx.execute("UPDATE pending SET packet=NULL WHERE id=?", [id])?;
+            if verified {
+                added += usize::from(Self::receive(&tx, me, &peer, &packet)?);
+                tx.execute("UPDATE pending SET packet=NULL WHERE id=?", [id])?;
+            } else if !exists {
+                added += usize::from(Self::receive_contact_request(&tx, me, &peer, &packet)?);
+                tx.execute("UPDATE pending SET packet=NULL WHERE id=?", [id])?;
+            }
         }
         tx.commit()?;
         Ok(added)
@@ -222,6 +274,46 @@ impl Client {
         Ok(added)
     }
     async fn flush_outbox(&self) -> Result<()> {
+        let requests = {
+            let db = self.db()?;
+            let mut q = db.prepare("SELECT peer,label,public FROM contact_requests WHERE direction='out' ORDER BY created_at LIMIT 16")?;
+            let rows = q.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Vec<u8>>(2)?,
+                ))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for (peer, display_name, public_key) in requests {
+            let me = self.session()?;
+            let to = crate::crypto::Address {
+                id: Uuid::parse_str(&peer).map_err(|_| Error::Interrupted)?,
+                public_key: public_key.try_into().map_err(|_| Error::Interrupted)?,
+            };
+            let envelope = Envelope {
+                mid: Uuid::new_v4(),
+                content: Content::ContactRequest { display_name },
+            };
+            let packet = me.account.identity.seal(
+                me.address.id,
+                to,
+                &me.account.origin,
+                &serde_json::to_vec(&envelope)?,
+            )?;
+            if me
+                .relay
+                .send_ciphertext(&me.account.mailbox, &peer, &packet)
+                .await
+                .is_ok()
+            {
+                self.db()?.execute(
+                    "DELETE FROM contact_requests WHERE peer=? AND direction='out'",
+                    [&peer],
+                )?;
+            }
+        }
         let pending = {
             let db = self.db()?;
             let mut q=db.prepare("SELECT m.seq FROM messages m JOIN contacts c ON c.peer=m.peer WHERE m.mine=1 AND m.file IS NULL AND m.state='queued' AND m.expires>? AND c.verified=1 ORDER BY m.seq LIMIT 16")?;

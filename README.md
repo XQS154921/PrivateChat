@@ -1,12 +1,13 @@
-# Private Chat — Windows / Android client phase 1
+# Private Chat 0.1.0 — Windows / Android
 
-A self-hosted Rust relay and shared Rust client core for an early Tauri 2 Windows/Android messenger. Verified one-to-one E2EE text, local SQLite state, and targeted resumable encrypted file delivery are now wired end to end. This is a test prototype, not an independently audited or production-secure messenger.
+A self-hosted Rust relay and shared Rust client core for a Tauri 2 Windows/Android messenger. Version 0.1.0 includes encrypted one-to-one messaging, incoming contact requests, local SQLite state, and targeted resumable encrypted file delivery. It is an early release, not independently audited or suitable for high-risk communications.
 
 ## Product constraints
 
 - A device is its own identity; no phone/email registration and no history synchronization.
 - Windows and Android clients share the same Rust client core.
 - One-to-one text and targeted file/image delivery are implemented. Group chat/administration and group key management remain planned, not implemented.
+- Adding one PC2 address card sends an encrypted contact request; the recipient can accept or ignore it. Acceptance creates an unverified contact; both people must still compare the safety code out of band before messages/files are enabled.
 - Relay stores opaque encrypted message envelopes and file bytes only; it does not have decryption keys.
 - Undelivered messages and file sessions expire seven days after creation. A message is deleted after its recipient acknowledges durable local receipt.
 - Files go to explicitly selected device mailboxes. Each selected recipient can download only until that device acknowledges completion. The object is removed after all selected devices complete, or sooner if the sender deletes it.
@@ -47,6 +48,10 @@ The shared native client core handles manual safety-code verification, encrypted
 
 Windows browser preview/development: from `apps/client`, run `npm ci`, `npm run build`, then `npx tauri dev`. Android project/build instructions are in the client README. Linux desktop client packaging is out of scope; the existing Linux relay deployment examples are separate.
 
+## Windows installation
+
+Download the `.exe` (NSIS) installer or `.msi` (MSI) from the GitHub `v0.1.0` release and run it. The Windows packages are unsigned, so Windows may show a SmartScreen warning; verify the published SHA-256 checksums before installing. WebView2 is required (normally present on current Windows installations).
+
 ## Relay API overview
 
 - POST /v1/mailboxes — enroll with X-Enrollment-Token; returns mailbox ID plus separate read/write bearer tokens once.
@@ -66,7 +71,7 @@ See the protocol document for payloads and authorization. WebSockets/push notifi
 
 Mailboxes use random 256-bit bearer tokens; only SHA-256 token hashes are stored. Clients use one-shot authenticated HPKE with manually pinned device keys and per-file authenticated chunk encryption. This protocol has not received an independent security audit and does not provide forward secrecy, key recovery/rotation, or group messaging. The client stores its private key, bearer tokens, contacts, messages and received files locally without app-layer encryption, per the stated preference. Protect the Windows/Android user profile and device; relay operators can still observe recipient IDs, sizes, timing, IP/network metadata and traffic patterns. Rate limiting, production backups/monitoring and deployment hardening are not implemented.
 
-The relay limits active file reservation to 12 GiB by default (configurable with RELAY_MAX_STORAGE_GIB, minimum 10 GiB), and caps concurrent HTTP requests at eight. The relay has no TLS server; deploy behind an HTTPS reverse proxy with a domain and certificate. A London VPS cannot guarantee VPN-free reachability or millisecond delivery from mainland China. No VPS has been contacted or modified as part of this code change.
+The relay limits active file reservation to 12 GiB by default (configurable with RELAY_MAX_STORAGE_GIB, minimum 10 GiB), and caps concurrent HTTP requests at eight. The relay has no TLS server; deploy behind an HTTPS reverse proxy. A London VPS cannot guarantee VPN-free reachability or millisecond delivery from mainland China. The public relay has no per-identity rate limiting, independent monitoring, or production backup plan; keep enrollment keys private and do not expose high-risk data.
 
 ## License
 

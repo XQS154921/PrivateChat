@@ -1,11 +1,12 @@
 # Windows / Android client
 
-A shared Tauri 2 + React + TypeScript interface backed by the same Rust client core on Windows and Android. Linux desktop packaging is out of scope; the Linux relay remains a separate server deployment target. This is an early implementation, not an audited messenger or release build.
+A shared Tauri 2 + React + TypeScript interface backed by the same Rust client core on Windows and Android. Linux desktop packaging is out of scope; the Linux relay remains a separate server deployment target. Version 0.1.0 is an early release, not an audited messenger.
 
 ## Implemented in this phase
 
 - Device-specific enrollment via an HTTPS relay. No phone/email account or device-history sync. The enrollment token is used only during enrollment; mailbox bearer tokens and device key are stored on the device.
 - `PC2-...` (version 2) share cards contain a relay URL, public mailbox/device ID, public X25519 key and display name. They do not contain private keys or mailbox tokens. Both users independently compare the displayed 8-group safety code over a separate trusted channel before messaging is enabled.
+- Adding a card queues an encrypted request for the recipient. The recipient may accept or ignore it. Accepting adds an unverified contact only; both parties must still compare the safety code before communication. Contact requests are locally stored and the sender retries delivery while the app is open. The public relay currently lacks per-mailbox request rate limiting.
 - One-to-one text messages are encoded into an authenticated HPKE envelope (X25519 + HKDF-SHA256 + ChaCha20-Poly1305) before the HTTPS relay sees them. The sender's pinned identity key is authenticated. An encrypted-content identifier is used for replay de-duplication. The recipient first commits a message to SQLite and then acknowledges/removes the relay copy. Failed outbound text is kept in a bounded local queue and retried on later polling; unaccepted content expires after seven days.
 - Local contact list, verification state, messages, inbox cursor, encrypted pending envelopes and file-task metadata live in a SQLite database in the OS application-private data folder. This database is intentionally **not encrypted at rest**, as requested. Outbound file staging holds encrypted bytes; downloaded files become plaintext in the app-private folder after authenticated recovery.
 - Images and files are streamed from a native picker into an encrypted app-private spool; plaintext files are not uploaded. The sender may select multiple already-verified device recipients. One encrypted object is uploaded in 8 MiB chunks (max 10 GiB); each recipient gets its own authenticated encrypted file-key/metadata envelope. Upload/download progress and durable chunk boundaries allow resume after interruption. The local file key and per-chunk authentication tags are not sent in relay metadata.
@@ -18,8 +19,12 @@ A shared Tauri 2 + React + TypeScript interface backed by the same Rust client c
 - No group-chat conversation, group ownership/admin roles, membership change protocol, or group-key management is implemented yet. Multi-recipient file delivery is not group chat; the relay can see each selected mailbox ID.
 - The relay and network can observe connection IPs, timing, ciphertext lengths, mailbox IDs and selected file recipients. HTTPS protects the connection to the relay, not metadata from the relay operator. Mainland China/VPN-free access, cross-border latency, and millisecond delivery have not been measured or guaranteed.
 - SQLite, identity private key, local message history, and bearer tokens are stored without app-layer encryption. Protect the OS user account and disk. Losing/uninstalling this device can make its identity and history unrecoverable.
-- The Android ARM64 test build compiles in the supplied dev environment. No physical phone/emulator was connected, so file-picker, install, network and lifecycle smoke tests remain outstanding. The test-signed APK is not a production distribution build.
+- The Android ARM64 release asset is unsigned. No physical phone/emulator was connected, so file-picker, install, network and lifecycle smoke tests remain outstanding; it is not store-ready.
 - This phase does not configure, contact, or deploy to any VPS. Do not place server SSH credentials in the app or repository. Rotate any credential previously shared in chat.
+
+## Windows installation
+
+Download and run the NSIS `.exe` or MSI `.msi` from the GitHub `v0.1.0` release. Packages are currently unsigned; Windows SmartScreen may warn. WebView2 is required.
 
 ## Browser preview and Windows development
 

@@ -5,7 +5,7 @@ set -Eeuo pipefail
 # Run as root. The relay source is built locally and listens only on loopback.
 
 readonly RELAY_IP="8.208.24.9"
-readonly REPOSITORY="https://github.com/XQS154921/1.git"
+readonly REPOSITORY="https://github.com/XQS154921/PrivateChat.git"
 readonly SERVICE_USER="private-chat-relay"
 readonly DATA_DIR="/var/lib/private-chat-relay"
 readonly CONFIG_DIR="/etc/private-chat-relay"

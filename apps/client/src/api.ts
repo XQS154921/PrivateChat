@@ -1,14 +1,15 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 
 export type Contact = { mailboxId: string; displayName: string; verified: boolean; code: string; last: string; time: number; unread: number };
-export type Snapshot = { relayUrl: string | null; displayName: string | null; mailboxId: string | null; contacts: Contact[]; pending: number };
+export type ContactRequest = { mailboxId: string; displayName: string; code: string; time: number };
+export type Snapshot = { relayUrl: string | null; displayName: string | null; mailboxId: string | null; contacts: Contact[]; requests: ContactRequest[]; pending: number };
 export type FileView = {
   id: string; image: boolean; size: number; progress: number; active: boolean; recipients: number;
   state: "offered" | "partial" | "saved" | "received" | "staged" | "sent" | "revoked" | "gone" | "expired";
 };
 export type Message = { seq: number; at: number; body: string; mine: boolean; state: string; file: FileView | null };
 export const preview = !isTauri();
-export const empty: Snapshot = { mailboxId: null, relayUrl: null, displayName: null, contacts: [], pending: 0 };
+export const empty: Snapshot = { mailboxId: null, relayUrl: null, displayName: null, contacts: [], requests: [], pending: 0 };
 export const call = <T,>(cmd: string, args?: Record<string, unknown>) => {
   if (preview) return Promise.reject(new Error("请在 Windows 或安卓客户端中使用此功能"));
   return invoke<T>(cmd, args);

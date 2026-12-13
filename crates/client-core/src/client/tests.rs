@@ -22,6 +22,15 @@ async fn devices() -> (TempDir, Client, Client, Client) {
 fn pair(a: &Client, b: &Client) -> (String, String) {
     let bid = a.add_contact(&b.invite().unwrap(), "").unwrap();
     let aid = b.add_contact(&a.invite().unwrap(), "").unwrap();
+    // This helper models an already mutually exchanged card, not a pending request.
+    a.db()
+        .unwrap()
+        .execute("DELETE FROM contact_requests WHERE direction='out'", [])
+        .unwrap();
+    b.db()
+        .unwrap()
+        .execute("DELETE FROM contact_requests WHERE direction='out'", [])
+        .unwrap();
     let code = a
         .snapshot()
         .unwrap()
@@ -48,6 +57,14 @@ async fn pinned_device_outbox_ack_and_replay_survive_restart() {
     let invitation = b.invite().unwrap();
     let bid = a.add_contact(&invitation, "").unwrap();
     let aid = b.add_contact(&a.invite().unwrap(), "").unwrap();
+    a.db()
+        .unwrap()
+        .execute("DELETE FROM contact_requests WHERE direction='out'", [])
+        .unwrap();
+    b.db()
+        .unwrap()
+        .execute("DELETE FROM contact_requests WHERE direction='out'", [])
+        .unwrap();
     let text = "设备之间的秘密文字，不应出现在中继的消息里";
     assert!(a.queue_text(&bid, text).is_err());
     assert!(a.verify(&bid, "wrong").is_err());
@@ -119,6 +136,61 @@ async fn pinned_device_outbox_ack_and_replay_survive_restart() {
         assert!(!value.contains("identity"));
         assert!(!value.contains(TOKEN));
     }
+}
+#[tokio::test]
+async fn one_sided_card_add_delivers_a_request_the_recipient_can_accept() {
+    let (_dir, a, b, _) = devices().await;
+    let _bid = a.add_contact(&b.invite().unwrap(), "").unwrap();
+    a.poll().await.unwrap();
+    let packet = B64.decode(&pending(&b).await[0].ciphertext_b64).unwrap();
+    let sender = crate::crypto::Address {
+        id: Identity::sender_hint(&packet).unwrap(),
+        public_key: Identity::sender_public_hint(&packet).unwrap().unwrap(),
+    };
+    let receiver = b.session().unwrap();
+    let plain = receiver
+        .account
+        .identity
+        .open(
+            receiver.address.id,
+            sender,
+            &receiver.account.origin,
+            &packet,
+        )
+        .unwrap();
+    assert!(String::from_utf8_lossy(&plain).contains("ContactRequest"));
+    assert_eq!(b.poll().await.unwrap(), 1);
+    let request = b.snapshot().unwrap().requests.into_iter().next().unwrap();
+    assert_eq!(
+        request.mailbox_id,
+        a.session().unwrap().address.id.to_string()
+    );
+    let a_contact = a
+        .snapshot()
+        .unwrap()
+        .contacts
+        .into_iter()
+        .find(|c| c.mailbox_id == b.session().unwrap().address.id.to_string())
+        .unwrap();
+    assert_eq!(request.code, a_contact.code);
+    b.accept_contact_request(&request.mailbox_id).unwrap();
+    assert!(b.snapshot().unwrap().requests.is_empty());
+    assert!(!b.snapshot().unwrap().contacts[0].verified);
+    a.verify(&b.session().unwrap().address.id.to_string(), &request.code)
+        .unwrap();
+    b.verify(&request.mailbox_id, &request.code).unwrap();
+    let seq = a
+        .queue_text(
+            &b.session().unwrap().address.id.to_string(),
+            "连接申请已通过后再加密聊天",
+        )
+        .unwrap();
+    a.send_text(seq).await.unwrap();
+    assert_eq!(b.poll().await.unwrap(), 1);
+    assert_eq!(
+        b.history(&request.mailbox_id, None).unwrap()[0].body,
+        "连接申请已通过后再加密聊天"
+    );
 }
 fn file_id(c: &Client, peer: &str) -> String {
     c.history(peer, None)
