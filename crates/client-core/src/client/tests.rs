@@ -1,0 +1,311 @@
+use super::*;
+use private_chat_relay::{router, AppState, DEFAULT_STORAGE_QUOTA_BYTES};
+use std::fs::{self, File};
+use tempfile::TempDir;
+
+const TOKEN: &str = "test-only-device-enrollment-00000000";
+async fn devices() -> (TempDir, Client, Client, Client) {
+    let dir = TempDir::new().unwrap();
+    let state = AppState::new(dir.path(), TOKEN.into(), DEFAULT_STORAGE_QUOTA_BYTES)
+        .await
+        .unwrap();
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", socket.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(socket, router(state)).await.unwrap() });
+    let open = |name: &str| Client::open(dir.path().join(name)).unwrap();
+    let (a, b, c) = (open("a"), open("b"), open("c"));
+    for (client, name) in [(&a, "Windows"), (&b, "手机"), (&c, "平板")] {
+        client.enroll(&url, name, TOKEN).await.unwrap();
+    }
+    (dir, a, b, c)
+}
+fn pair(a: &Client, b: &Client) -> (String, String) {
+    let bid = a.add_contact(&b.invite().unwrap(), "").unwrap();
+    let aid = b.add_contact(&a.invite().unwrap(), "").unwrap();
+    let code = a
+        .snapshot()
+        .unwrap()
+        .contacts
+        .into_iter()
+        .find(|c| c.mailbox_id == bid)
+        .unwrap()
+        .code;
+    a.verify(&bid, &code).unwrap();
+    b.verify(&aid, &code).unwrap();
+    (aid, bid)
+}
+async fn pending(client: &Client) -> Vec<crate::RelayMessage> {
+    let me = client.session().unwrap();
+    me.relay
+        .poll_ciphertext(&me.account.mailbox, 0, 32)
+        .await
+        .unwrap()
+        .messages
+}
+#[tokio::test]
+async fn pinned_device_outbox_ack_and_replay_survive_restart() {
+    let (dir, a, b, _) = devices().await;
+    let invitation = b.invite().unwrap();
+    let bid = a.add_contact(&invitation, "").unwrap();
+    let aid = b.add_contact(&a.invite().unwrap(), "").unwrap();
+    let text = "设备之间的秘密文字，不应出现在中继的消息里";
+    assert!(a.queue_text(&bid, text).is_err());
+    assert!(a.verify(&bid, "wrong").is_err());
+    assert!(b.add_contact(&invitation, "").is_err());
+    let card_bytes = B64
+        .decode(invitation.strip_prefix("PC2-").unwrap())
+        .unwrap();
+    let card: Card = serde_json::from_slice(&card_bytes).unwrap();
+    assert_eq!(card.version, 2);
+    let mut fake = card;
+    fake.version = 1;
+    assert!(a
+        .add_contact(
+            &format!("PC2-{}", B64.encode(serde_json::to_vec(&fake).unwrap())),
+            ""
+        )
+        .is_err());
+    fake.version = 2;
+    fake.address.public_key = Identity::generate().address(fake.address.id).public_key;
+    assert!(a
+        .add_contact(
+            &format!("PC2-{}", B64.encode(serde_json::to_vec(&fake).unwrap())),
+            ""
+        )
+        .is_err());
+    let code = a.snapshot().unwrap().contacts[0].code.clone();
+    a.verify(&bid, &code).unwrap();
+    let seq = a.queue_text(&bid, text).unwrap();
+    drop(a);
+    let a = Client::open(dir.path().join("a")).unwrap();
+    assert!(a
+        .history(&bid, None)
+        .unwrap()
+        .iter()
+        .any(|m| m.seq == seq && m.state == "queued"));
+    a.poll().await.unwrap();
+    let wire = B64.decode(&pending(&b).await[0].ciphertext_b64).unwrap();
+    assert!(!wire.windows(text.len()).any(|p| p == text.as_bytes()));
+    assert_eq!(b.poll().await.unwrap(), 0);
+    assert_eq!(b.snapshot().unwrap().pending, 1);
+    assert_eq!(pending(&b).await.len(), 1);
+    drop(b);
+    let b = Client::open(dir.path().join("b")).unwrap();
+    assert_eq!(b.invite().unwrap(), invitation);
+    b.verify(&aid, &code).unwrap();
+    assert_eq!(b.poll().await.unwrap(), 1);
+    assert!(pending(&b).await.is_empty());
+    let me = a.session().unwrap();
+    let mut bad = wire.clone();
+    *bad.last_mut().unwrap() ^= 1;
+    for bytes in [wire, bad] {
+        me.relay
+            .send_ciphertext(&me.account.mailbox, &bid, &bytes)
+            .await
+            .unwrap();
+    }
+    assert_eq!(b.poll().await.unwrap(), 0);
+    let history = b.history(&aid, None).unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].body, text);
+    assert_eq!(b.snapshot().unwrap().contacts[0].unread, 1);
+    b.mark_read(&aid, history[0].seq).unwrap();
+    assert_eq!(b.snapshot().unwrap().contacts[0].unread, 0);
+    let serial = serde_json::to_string(&b.snapshot().unwrap()).unwrap();
+    let card = String::from_utf8(card_bytes).unwrap();
+    for value in [serial, card] {
+        assert!(!value.contains(&b.session().unwrap().account.mailbox.read_token));
+        assert!(!value.contains(&b.session().unwrap().account.mailbox.write_token));
+        assert!(!value.contains("identity"));
+        assert!(!value.contains(TOKEN));
+    }
+}
+fn file_id(c: &Client, peer: &str) -> String {
+    c.history(peer, None)
+        .unwrap()
+        .last()
+        .unwrap()
+        .file
+        .as_ref()
+        .unwrap()
+        .id
+        .clone()
+}
+fn remote_id(c: &Client, id: &str) -> String {
+    c.db()
+        .unwrap()
+        .query_row("SELECT remote FROM files WHERE id=?", [id], |r| r.get(0))
+        .unwrap()
+}
+#[tokio::test]
+async fn selected_devices_receive_one_encrypted_object_then_sender_can_revoke_the_next() {
+    let (dir, a, b, c) = devices().await;
+    let (aid, bid) = pair(&a, &b);
+    let (_, cid) = pair(&a, &c);
+    let input = dir.path().join("sample.dat");
+    let data = b"file content is only visible to selected contacts";
+    fs::write(&input, data).unwrap();
+    let send = |peers: &[String]| {
+        a.stage(
+            peers,
+            File::open(&input).unwrap(),
+            data.len() as u64,
+            "私密文档.bin".into(),
+            false,
+        )
+        .unwrap()
+    };
+    let id = send(&[bid.clone(), cid.clone()]);
+    a.run_transfer(&id).await.unwrap();
+    let envelope = B64.decode(&pending(&b).await[0].ciphertext_b64).unwrap();
+    assert!(!envelope
+        .windows("私密文档.bin".len())
+        .any(|v| v == "私密文档.bin".as_bytes()));
+    assert!(!envelope.windows(data.len()).any(|v| v == data));
+    let remote = remote_id(&a, &id);
+    let sender = a.session().unwrap();
+    let status = || sender.relay.file_status(&sender.account.mailbox, &remote);
+    let receiver = b.session().unwrap();
+    let wire = receiver
+        .relay
+        .download_chunk(&receiver.account.mailbox, &remote, 0, data.len() as u32)
+        .await
+        .unwrap();
+    assert_ne!(wire, data);
+    assert_eq!(b.poll().await.unwrap(), 1);
+    assert_eq!(c.poll().await.unwrap(), 1);
+    let bid_file = file_id(&b, &aid);
+    let json = serde_json::to_string(&b.history(&aid, None).unwrap()).unwrap();
+    assert!(!json.contains("key") && !json.contains("tags"));
+    assert!(b.saved_file(&bid_file).is_err());
+    assert!(b.revoke(&bid_file).await.is_err());
+    b.run_transfer(&bid_file).await.unwrap();
+    assert_eq!(
+        fs::read(b.saved_file(&bid_file).unwrap().path).unwrap(),
+        data
+    );
+    let partial = status().await.unwrap();
+    assert!(!partial.deleted);
+    assert_eq!(
+        partial
+            .recipients
+            .unwrap()
+            .iter()
+            .filter(|r| r.completed)
+            .count(),
+        1
+    );
+    c.run_transfer(&file_id(&c, &aid)).await.unwrap();
+    assert!(status().await.unwrap().deleted);
+    let next = send(&[bid]);
+    a.run_transfer(&next).await.unwrap();
+    assert_eq!(b.poll().await.unwrap(), 1);
+    assert_eq!(c.poll().await.unwrap(), 0);
+    a.revoke(&next).await.unwrap();
+    let revoked = file_id(&b, &aid);
+    assert!(b.run_transfer(&revoked).await.is_err());
+    assert!(b.saved_file(&revoked).is_err());
+}
+#[tokio::test]
+async fn interrupted_multi_chunk_receive_resumes_at_durable_boundary() {
+    let (dir, a, b, _) = devices().await;
+    let (aid, bid) = pair(&a, &b);
+    let bytes = vec![91; crate::FILE_CHUNK_BYTES as usize + 57];
+    let path = dir.path().join("input");
+    fs::write(&path, &bytes).unwrap();
+    let id = a
+        .stage(
+            &[bid],
+            File::open(&path).unwrap(),
+            bytes.len() as u64,
+            "photo.jpg".into(),
+            true,
+        )
+        .unwrap();
+    a.run_transfer(&id).await.unwrap();
+    b.poll().await.unwrap();
+    let offered = file_id(&b, &aid);
+    fs::write(
+        b.dir.join(format!("{offered}.part")),
+        &bytes[..crate::FILE_CHUNK_BYTES as usize],
+    )
+    .unwrap();
+    b.db()
+        .unwrap()
+        .execute(
+            "UPDATE files SET state='partial', progress=? WHERE id=?",
+            params![crate::FILE_CHUNK_BYTES, offered],
+        )
+        .unwrap();
+    drop(b);
+    let b = Client::open(dir.path().join("b")).unwrap();
+    b.run_transfer(&offered).await.unwrap();
+    let saved = b.saved_file(&offered).unwrap();
+    assert!(saved.image);
+    assert_eq!(fs::read(saved.path).unwrap(), bytes);
+}
+#[tokio::test]
+async fn offline_outbox_and_unstarted_file_expire_after_seven_days() {
+    let (dir, a, b, _) = devices().await;
+    let (_, bid) = pair(&a, &b);
+    let text = a.queue_text(&bid, "仅用于测试过期").unwrap();
+    a.db()
+        .unwrap()
+        .execute(
+            "UPDATE messages SET expires=? WHERE seq=?",
+            params![now() - 1, text],
+        )
+        .unwrap();
+    assert!(matches!(
+        a.send_text(text).await,
+        Err(Error::Input("此消息已过期或已经发送"))
+    ));
+    assert!(pending(&b).await.is_empty());
+    let path = dir.path().join("input");
+    fs::write(&path, b"file").unwrap();
+    let file = a
+        .stage(
+            std::slice::from_ref(&bid),
+            File::open(&path).unwrap(),
+            4,
+            "file.bin".into(),
+            false,
+        )
+        .unwrap();
+    a.db()
+        .unwrap()
+        .execute(
+            "UPDATE files SET expires=? WHERE id=?",
+            params![now() - 1, file],
+        )
+        .unwrap();
+    assert!(a
+        .history(&bid, None)
+        .unwrap()
+        .iter()
+        .any(|m| m.state == "expired"));
+    assert!(matches!(
+        a.run_transfer(&file).await,
+        Err(Error::Input("文件未送达且已超过 7 天，请重新发送"))
+    ));
+    let peer = a
+        .db()
+        .unwrap()
+        .query_row("SELECT peer FROM messages WHERE file=?", [file], |r| {
+            r.get::<_, String>(0)
+        })
+        .unwrap();
+    assert_eq!(
+        a.history(&peer, None)
+            .unwrap()
+            .iter()
+            .find(|m| m.file.is_some())
+            .unwrap()
+            .file
+            .as_ref()
+            .unwrap()
+            .state,
+        "expired"
+    );
+    assert!(pending(&b).await.is_empty());
+}

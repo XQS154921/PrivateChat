@@ -1,0 +1,300 @@
+//! Shared native state. Only the explicitly public view models cross the WebView boundary.
+mod files;
+mod messages;
+use crate::{
+    crypto::{Address, Identity},
+    DeviceMailbox, RelayClient, RelayError,
+};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine as _};
+pub use files::{FileView, SavedFile};
+pub use messages::Message;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard, OnceLock},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use thiserror::Error;
+use uuid::Uuid;
+
+#[derive(Debug, Error)]
+pub enum Error {
+    #[error("{0}")]
+    Input(&'static str),
+    #[error("本机数据库操作失败，请检查存储空间")]
+    Database(#[from] rusqlite::Error),
+    #[error("本地文件操作失败，请检查权限和可用空间")]
+    Disk(#[from] std::io::Error),
+    #[error("数据格式不正确")]
+    Data(#[from] serde_json::Error),
+    #[error("加密或完整性验证失败，请检查文件名、大小和设备身份")]
+    Crypto(#[from] crate::crypto::CryptoError),
+    #[error("{0}")]
+    Network(#[from] RelayError),
+    #[error("操作已中断，请重试")]
+    Interrupted,
+}
+type Result<T> = std::result::Result<T, Error>;
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+fn name(input: &str) -> Result<&str> {
+    let n = input.trim();
+    if !(1..=48).contains(&n.chars().count())
+        || n.chars()
+            .any(|c| c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+    {
+        return Err(Error::Input("昵称须为 1–48 个可见字符"));
+    }
+    Ok(n)
+}
+#[derive(Serialize, Deserialize)]
+struct Account {
+    origin: String,
+    name: String,
+    mailbox: DeviceMailbox,
+    identity: Identity,
+}
+struct Session {
+    account: Account,
+    address: Address,
+    relay: RelayClient,
+}
+impl Session {
+    fn from_account(account: Account) -> Result<Self> {
+        let relay = RelayClient::new(&account.origin)?;
+        let id = Uuid::parse_str(&account.mailbox.mailbox_id)
+            .map_err(|_| Error::Input("信箱 ID 无效"))?;
+        let address = account.identity.address(id);
+        Ok(Self {
+            account,
+            address,
+            relay,
+        })
+    }
+    fn code(&self, other: Address) -> String {
+        self.address.safety_code(other, &self.account.origin)
+    }
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Card {
+    version: u8,
+    origin: String,
+    name: String,
+    address: Address,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Contact {
+    pub mailbox_id: String,
+    pub display_name: String,
+    pub verified: bool,
+    pub code: String,
+    pub last: String,
+    pub time: i64,
+    pub unread: u32,
+}
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    pub relay_url: Option<String>,
+    pub display_name: Option<String>,
+    pub mailbox_id: Option<String>,
+    pub contacts: Vec<Contact>,
+    pub pending: usize,
+}
+
+pub struct Client {
+    db: Mutex<Connection>,
+    dir: PathBuf,
+    session: OnceLock<Session>,
+    sync: tokio::sync::Mutex<()>,
+    transfers:
+        Mutex<std::collections::HashMap<String, std::sync::Arc<std::sync::atomic::AtomicBool>>>,
+    slots: tokio::sync::Semaphore,
+}
+impl Client {
+    pub fn open(dir: impl AsRef<Path>) -> Result<Self> {
+        let dir = dir.as_ref().to_owned();
+        std::fs::create_dir_all(&dir)?;
+        let db = Connection::open(dir.join("private-chat.sqlite"))?;
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;",
+        )?;
+        let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        match version {
+            0 => {
+                db.execute_batch("BEGIN IMMEDIATE")?;
+                let migration = (|| -> rusqlite::Result<()> {
+                    db.execute_batch(include_str!("schema.sql"))?;
+                    db.pragma_update(None, "user_version", 1)?;
+                    db.execute_batch("COMMIT")?;
+                    Ok(())
+                })();
+                if let Err(error) = migration {
+                    let _ = db.execute_batch("ROLLBACK");
+                    return Err(error.into());
+                }
+            }
+            1 => (),
+            _ => return Err(Error::Input("客户端数据库版本较新，请更新本机应用")),
+        }
+        let existing: Option<Vec<u8>> = db
+            .query_row("SELECT data FROM account", [], |row| row.get(0))
+            .optional()?;
+        let session = OnceLock::new();
+        if let Some(raw) = existing {
+            let _ = session.set(Session::from_account(serde_json::from_slice(&raw)?)?);
+        }
+        Ok(Self {
+            db: Mutex::new(db),
+            dir,
+            session,
+            sync: Default::default(),
+            transfers: Default::default(),
+            slots: tokio::sync::Semaphore::new(2),
+        })
+    }
+    fn db(&self) -> Result<MutexGuard<'_, Connection>> {
+        self.db.lock().map_err(|_| Error::Interrupted)
+    }
+    fn session(&self) -> Result<&Session> {
+        self.session
+            .get()
+            .ok_or(Error::Input("请先连接中继并创建设备信箱"))
+    }
+    pub async fn enroll(&self, url: &str, display: &str, token: &str) -> Result<()> {
+        let _guard = self.sync.lock().await;
+        if self.session.get().is_some() {
+            return Err(Error::Input("本机已有独立身份"));
+        }
+        let name = name(display)?.to_owned();
+        if token.trim().len() < 32 {
+            return Err(Error::Input("请填写中继的设备接入密钥，至少 32 字节"));
+        }
+        let relay = RelayClient::new(url.trim())?;
+        let origin = relay.base_url().to_string();
+        if origin.len() > 512 {
+            return Err(Error::Input("中继地址过长"));
+        }
+        let mailbox = relay.enroll(token.trim()).await?;
+        let session = Session::from_account(Account {
+            origin,
+            name,
+            mailbox,
+            identity: Identity::generate(),
+        })?;
+        self.db()?.execute(
+            "INSERT INTO account(id,data) VALUES(1,?)",
+            [serde_json::to_vec(&session.account)?],
+        )?;
+        self.session.set(session).map_err(|_| Error::Interrupted)
+    }
+    pub fn invite(&self) -> Result<String> {
+        let me = self.session()?;
+        Ok(format!(
+            "PC2-{}",
+            B64.encode(serde_json::to_vec(&Card {
+                version: 2,
+                origin: me.account.origin.clone(),
+                name: me.account.name.clone(),
+                address: me.address
+            })?)
+        ))
+    }
+    pub fn add_contact(&self, invite: &str, nickname: &str) -> Result<String> {
+        let me = self.session()?;
+        let invalid = Error::Input("请粘贴有效的 PC2 地址卡");
+        if invite.len() > 2048 {
+            return Err(invalid);
+        }
+        let raw = B64
+            .decode(invite.trim().strip_prefix("PC2-").unwrap_or_default())
+            .map_err(|_| invalid)?;
+        let card: Card = serde_json::from_slice(&raw)?;
+        if card.version != 2 {
+            return Err(Error::Input("地址卡版本不受支持，请更新双方客户端"));
+        }
+        if card.origin != me.account.origin {
+            return Err(Error::Input("双方需要连接到同一个中继"));
+        }
+        if card.address.id == me.address.id || card.address.public_key == me.address.public_key {
+            return Err(Error::Input("不能添加本机"));
+        }
+        let label = name(if nickname.trim().is_empty() {
+            &card.name
+        } else {
+            nickname
+        })?;
+        let id = card.address.id.to_string();
+        let changed=self.db()?.execute("INSERT INTO contacts(peer,label,public) VALUES(?,?,?) ON CONFLICT(peer) DO UPDATE SET label=excluded.label WHERE contacts.public=excluded.public",params![id,label,card.address.public_key.as_slice()])?;
+        if changed == 0 {
+            return Err(Error::Input("该信箱的公钥发生变化，已拒绝覆盖原身份"));
+        }
+        Ok(id)
+    }
+    fn address(db: &Connection, peer: &str, verified: bool) -> Result<Address> {
+        let public_key = db
+            .query_row(
+                "SELECT public FROM contacts WHERE peer=? AND (verified OR NOT ?)",
+                params![peer, verified],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(Error::Input("请先添加联系人并核对安全码"))?;
+        Ok(Address {
+            id: Uuid::parse_str(peer).map_err(|_| Error::Input("无效的联系人"))?,
+            public_key,
+        })
+    }
+    pub fn verify(&self, peer: &str, code: &str) -> Result<()> {
+        let db = self.db()?;
+        if self.session()?.code(Self::address(&db, peer, false)?) != code {
+            return Err(Error::Input("安全码不匹配，请重新核对"));
+        }
+        db.execute("UPDATE contacts SET verified=1 WHERE peer=?", [peer])?;
+        Ok(())
+    }
+    pub fn snapshot(&self) -> Result<Snapshot> {
+        let Some(me) = self.session.get() else {
+            return Ok(Snapshot::default());
+        };
+        let db = self.db()?;
+        let mut stmt=db.prepare("SELECT c.peer,c.label,c.verified,substr(m.body,1,70),m.at,(SELECT COUNT(*) FROM messages u WHERE u.peer=c.peer AND u.unread=1) FROM contacts c LEFT JOIN messages m ON m.rowid=(SELECT max(rowid) FROM messages t WHERE t.peer=c.peer) ORDER BY m.rowid DESC,c.rowid DESC")?;
+        let mut rows = stmt.query([])?;
+        let mut contacts = Vec::new();
+        while let Some(r) = rows.next()? {
+            let mailbox_id: String = r.get(0)?;
+            let code = me.code(Self::address(&db, &mailbox_id, false)?);
+            contacts.push(Contact {
+                mailbox_id,
+                display_name: r.get(1)?,
+                verified: r.get(2)?,
+                code,
+                last: r.get::<_, Option<_>>(3)?.unwrap_or_default(),
+                time: r.get::<_, Option<_>>(4)?.unwrap_or_default(),
+                unread: r.get(5)?,
+            });
+        }
+        let pending = db.query_row(
+            "SELECT count(*) FROM pending WHERE packet IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(Snapshot {
+            relay_url: Some(me.account.origin.clone()),
+            display_name: Some(me.account.name.clone()),
+            mailbox_id: Some(me.account.mailbox.mailbox_id.clone()),
+            contacts,
+            pending,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

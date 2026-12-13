@@ -1,21 +1,27 @@
-//! Shared, platform-neutral primitives for future Windows and Android clients.
-//!
-//! This crate deliberately does not implement cryptography yet. The relay protocol
-//! accepts opaque ciphertext; production clients must integrate an audited E2EE
-//! implementation before sending real private conversations.
+//! Shared Windows/Android device encryption, attachment framing and HTTP transport.
 
+pub mod crypto;
+mod relay;
+
+pub use relay::{
+    CreatedFile, FileRecipientStatus, FileStatus, MessagePage, RelayClient, RelayError,
+    RelayMessage, UploadChunkResult,
+};
+
+use serde::{Deserialize, Serialize};
 use std::fmt;
 
 pub const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 pub const FILE_CHUNK_BYTES: u32 = 8 * 1024 * 1024;
 pub const MAX_GROUP_DEVICE_MEMBERS: u16 = 1_000;
 pub const GROUP_MEMBER_LIMITS: [u16; 6] = [5, 10, 50, 100, 500, 1_000];
+pub const MAX_MESSAGE_BYTES: usize = 256 * 1024;
 
 pub fn is_supported_group_limit(limit: u16) -> bool {
     GROUP_MEMBER_LIMITS.contains(&limit)
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceMailbox {
     pub mailbox_id: String,
     pub read_token: String,
@@ -99,3 +105,5 @@ mod tests {
         assert!(!rendered.contains("secret-write"));
     }
 }
+
+pub mod client;

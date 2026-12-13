@@ -1,0 +1,14 @@
+CREATE TABLE IF NOT EXISTS account(id INTEGER PRIMARY KEY CHECK(id=1), data BLOB NOT NULL, cursor INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS contacts(peer TEXT PRIMARY KEY, label TEXT NOT NULL, public BLOB NOT NULL, verified INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY, remote TEXT, outgoing INTEGER NOT NULL, descriptor BLOB NOT NULL, state TEXT NOT NULL, progress INTEGER NOT NULL DEFAULT 0, expires INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS messages(
+  seq INTEGER PRIMARY KEY AUTOINCREMENT, peer TEXT NOT NULL REFERENCES contacts(peer),
+  mid TEXT NOT NULL, mine INTEGER NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL,
+  state TEXT NOT NULL, file TEXT REFERENCES files(id), unread INTEGER NOT NULL DEFAULT 0, expires INTEGER NOT NULL,
+  UNIQUE(peer, mine, mid)
+);
+CREATE INDEX IF NOT EXISTS history ON messages(peer, seq);
+CREATE INDEX IF NOT EXISTS unread ON messages(peer, unread);
+CREATE INDEX IF NOT EXISTS by_file ON messages(file);
+-- A null packet is a durable receipt awaiting relay ACK. Unknown peers stay encrypted.
+CREATE TABLE IF NOT EXISTS pending(id TEXT PRIMARY KEY, peer TEXT NOT NULL, packet BLOB, expires INTEGER NOT NULL);

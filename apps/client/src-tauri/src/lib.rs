@@ -1,0 +1,272 @@
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use private_chat_core::{
+    client::{Client, Error, Message, Snapshot},
+    RelayError,
+};
+use std::{fs::File, sync::Arc};
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_fs::{FilePath, FsExt, OpenOptions};
+
+type Runtime<'a> = State<'a, Arc<Client>>;
+type Reply<T> = Result<T, String>;
+fn explain(e: Error) -> String {
+    match e {
+        Error::Network(RelayError::HttpStatus(401 | 403)) => {
+            "中继拒绝访问，请检查接入密钥或设备权限".into()
+        }
+        Error::Network(RelayError::HttpStatus(429 | 507)) => {
+            "中继空间或信箱已满，请稍后重试".into()
+        }
+        Error::Network(RelayError::InsecureTransport | RelayError::InvalidUrl) => {
+            "请输入中继的 HTTPS 根地址".into()
+        }
+        Error::Network(RelayError::Request(_)) => "暂时连不上中继，请检查网络或 HTTPS 证书".into(),
+        Error::Network(RelayError::InvalidRecipients) => "请选择已核验的收件人".into(),
+        Error::Network(RelayError::InvalidFileSize) => "文件须为 1 字节至 10 GiB".into(),
+        Error::Network(RelayError::HttpStatus(status)) => format!("中继返回错误 {status}"),
+        Error::Network(_) => "传输失败，请检查中继和文件后重试".into(),
+        _ => e.to_string(),
+    }
+}
+#[tauri::command]
+async fn get_snapshot(runtime: Runtime<'_>) -> Reply<Snapshot> {
+    runtime.snapshot().map_err(explain)
+}
+#[tauri::command]
+async fn enroll_device(
+    runtime: Runtime<'_>,
+    relay_url: String,
+    display_name: String,
+    enrollment_token: String,
+) -> Reply<()> {
+    runtime
+        .enroll(&relay_url, &display_name, &enrollment_token)
+        .await
+        .map_err(explain)
+}
+#[tauri::command]
+async fn make_invite(runtime: Runtime<'_>) -> Reply<String> {
+    runtime.invite().map_err(explain)
+}
+#[tauri::command]
+async fn add_contact(runtime: Runtime<'_>, invite: String, nickname: String) -> Reply<String> {
+    runtime.add_contact(&invite, &nickname).map_err(explain)
+}
+#[tauri::command]
+async fn verify(runtime: Runtime<'_>, peer: String, code: String) -> Reply<()> {
+    runtime.verify(&peer, &code).map_err(explain)
+}
+#[tauri::command]
+async fn poll_inbox(runtime: Runtime<'_>) -> Reply<usize> {
+    runtime.poll().await.map_err(explain)
+}
+#[tauri::command]
+async fn history(runtime: Runtime<'_>, peer: String, before: Option<i64>) -> Reply<Vec<Message>> {
+    runtime.history(&peer, before).map_err(explain)
+}
+#[tauri::command]
+async fn mark_read(runtime: Runtime<'_>, peer: String, through: i64) -> Reply<()> {
+    runtime.mark_read(&peer, through).map_err(explain)
+}
+#[tauri::command]
+async fn queue_text(runtime: Runtime<'_>, peer: String, text: String) -> Reply<i64> {
+    runtime.queue_text(&peer, &text).map_err(explain)
+}
+#[tauri::command]
+async fn send_text(runtime: Runtime<'_>, seq: i64) -> Reply<()> {
+    runtime.send_text(seq).await.map_err(explain)
+}
+#[tauri::command]
+async fn transfer(runtime: Runtime<'_>, id: String) -> Reply<()> {
+    runtime.run_transfer(&id).await.map_err(explain)
+}
+#[tauri::command]
+async fn pause(runtime: Runtime<'_>, id: String) -> Reply<()> {
+    runtime.pause(&id).map_err(explain)
+}
+#[tauri::command]
+async fn revoke(runtime: Runtime<'_>, id: String) -> Reply<()> {
+    runtime.revoke(&id).await.map_err(explain)
+}
+
+fn picked_name(path: &FilePath, image: bool) -> String {
+    let name = match path {
+        FilePath::Path(p) => p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_owned(),
+        FilePath::Url(url) => percent_encoding::percent_decode_str(url.path())
+            .decode_utf8_lossy()
+            .rsplit(['/', ':'])
+            .next()
+            .unwrap_or_default()
+            .to_owned(),
+    };
+    if name.is_empty() || name.chars().all(|c| c.is_ascii_digit()) {
+        if image {
+            "图片".into()
+        } else {
+            "附件.bin".into()
+        }
+    } else {
+        name
+    }
+}
+#[tauri::command]
+async fn pick_file(
+    app: AppHandle,
+    runtime: Runtime<'_>,
+    peers: Vec<String>,
+    image: bool,
+) -> Reply<Option<String>> {
+    let client = runtime.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let mut dialog = app.dialog().file();
+        if image {
+            dialog = dialog.add_filter("图片", &["jpg", "jpeg", "png", "webp", "gif"]);
+        }
+        let Some(path) = dialog.blocking_pick_file() else {
+            return Ok(None);
+        };
+        let mut name = picked_name(&path, image);
+        let mut options = OpenOptions::new();
+        options.read(true);
+        let mut file = app
+            .fs()
+            .open(path, options)
+            .map_err(|_| "无法打开所选文件，请选择本机文件")?;
+        let size = file.metadata().map_err(|_| "无法读取文件信息")?.len();
+        if image {
+            use std::io::Read;
+            let mut header = [0; 12];
+            file.read_exact(&mut header).map_err(|_| "无法识别图片")?;
+            let format = image_format(&header).ok_or("请选择 JPEG、PNG、WebP 或 GIF 图片")?;
+            let stem = std::path::Path::new(&name)
+                .file_stem()
+                .and_then(|n| n.to_str())
+                .filter(|n| !n.is_empty())
+                .unwrap_or("图片");
+            name = format!("{stem}.{format}");
+            let input = std::io::Cursor::new(header.to_vec()).chain(file);
+            return client
+                .stage(&peers, input, size, name, true)
+                .map(Some)
+                .map_err(explain);
+        }
+        client
+            .stage(&peers, file, size, name, false)
+            .map(Some)
+            .map_err(explain)
+    })
+    .await
+    .map_err(|_| "文件准备中断")?
+}
+#[tauri::command]
+async fn export_file(app: AppHandle, runtime: Runtime<'_>, id: String) -> Reply<bool> {
+    let saved = runtime.saved_file(&id).map_err(explain)?;
+    tokio::task::spawn_blocking(move || {
+        let Some(target) = app
+            .dialog()
+            .file()
+            .set_file_name(saved.name)
+            .blocking_save_file()
+        else {
+            return Ok(false);
+        };
+        let mut source = File::open(saved.path).map_err(|_| "本地附件不存在")?;
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        let mut output = app
+            .fs()
+            .open(target, options)
+            .map_err(|_| "无法写入所选位置")?;
+        let size = std::io::copy(&mut source, &mut output).map_err(|_| "保存失败，请检查空间")?;
+        if size != saved.size {
+            return Err("附件长度异常".to_string());
+        }
+        output.sync_all().map_err(|_| "未能确认写入成功")?;
+        Ok(true)
+    })
+    .await
+    .map_err(|_| "另存操作中断")?
+}
+fn image_format(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("png")
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        Some("jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("gif")
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        Some("webp")
+    } else {
+        None
+    }
+}
+#[tauri::command]
+async fn preview_image(runtime: Runtime<'_>, id: String) -> Reply<String> {
+    let saved = runtime.saved_file(&id).map_err(explain)?;
+    if !saved.image || saved.size > 8 * 1024 * 1024 {
+        return Err("大图请另存后查看".into());
+    }
+    let bytes = tokio::fs::read(saved.path)
+        .await
+        .map_err(|_| "无法读取图片")?;
+    let format = image_format(&bytes).ok_or("图片格式不支持预览")?;
+    Ok(format!(
+        "data:image/{format};base64,{}",
+        STANDARD.encode(bytes)
+    ))
+}
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let client = Client::open(app.path().app_local_data_dir()?)?;
+            app.manage(Arc::new(client));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_snapshot,
+            enroll_device,
+            make_invite,
+            add_contact,
+            verify,
+            poll_inbox,
+            history,
+            mark_read,
+            queue_text,
+            send_text,
+            pick_file,
+            transfer,
+            pause,
+            revoke,
+            export_file,
+            preview_image
+        ])
+        .run(tauri::generate_context!())
+        .expect("failed to start Private Chat");
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn native_preview_restricts_formats() {
+        assert_eq!(image_format(b"<svg onload=...>"), None);
+        assert_eq!(image_format(b"RIFF\x00\x00\x00\x00WEBP"), Some("webp"));
+        assert_eq!(image_format(b"\x89PNG\r\n\x1a\n"), Some("png"));
+    }
+    #[test]
+    fn android_document_names_use_only_last_segment() {
+        let uri = FilePath::Url(
+            "content://storage/document/primary%3ADownload%2Fimage%201.jpg"
+                .parse()
+                .unwrap(),
+        );
+        assert_eq!(picked_name(&uri, true), "image 1.jpg");
+    }
+}

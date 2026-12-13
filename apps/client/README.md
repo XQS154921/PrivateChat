@@ -1,0 +1,57 @@
+# Windows / Android client
+
+A shared Tauri 2 + React + TypeScript interface backed by the same Rust client core on Windows and Android. Linux desktop packaging is out of scope; the Linux relay remains a separate server deployment target. This is an early implementation, not an audited messenger or release build.
+
+## Implemented in this phase
+
+- Device-specific enrollment via an HTTPS relay. No phone/email account or device-history sync. The enrollment token is used only during enrollment; mailbox bearer tokens and device key are stored on the device.
+- `PC2-...` (version 2) share cards contain a relay URL, public mailbox/device ID, public X25519 key and display name. They do not contain private keys or mailbox tokens. Both users independently compare the displayed 8-group safety code over a separate trusted channel before messaging is enabled.
+- One-to-one text messages are encoded into an authenticated HPKE envelope (X25519 + HKDF-SHA256 + ChaCha20-Poly1305) before the HTTPS relay sees them. The sender's pinned identity key is authenticated. An encrypted-content identifier is used for replay de-duplication. The recipient first commits a message to SQLite and then acknowledges/removes the relay copy. Failed outbound text is kept in a bounded local queue and retried on later polling; unaccepted content expires after seven days.
+- Local contact list, verification state, messages, inbox cursor, encrypted pending envelopes and file-task metadata live in a SQLite database in the OS application-private data folder. This database is intentionally **not encrypted at rest**, as requested. Outbound file staging holds encrypted bytes; downloaded files become plaintext in the app-private folder after authenticated recovery.
+- Images and files are streamed from a native picker into an encrypted app-private spool; plaintext files are not uploaded. The sender may select multiple already-verified device recipients. One encrypted object is uploaded in 8 MiB chunks (max 10 GiB); each recipient gets its own authenticated encrypted file-key/metadata envelope. Upload/download progress and durable chunk boundaries allow resume after interruption. The local file key and per-chunk authentication tags are not sent in relay metadata.
+- The receiving device verifies all chunk tags and the plaintext digest before publishing the file locally and acknowledging completion. The server copy is removed after all selected devices complete or the sender revokes it. Revocation cannot erase a file already saved on a recipient device. Transfers require the app to remain open; background/service transfer is not included.
+- HTTPS polling checks approximately every two seconds while the app is visible. There is no WebSocket, push-notification, or delivery/read receipt. Browser preview uses disposable fake content and cannot connect to a relay or pick local files.
+
+## Deliberate limits and security notes
+
+- **This is not end-to-end forward secret.** The HPKE envelope uses pinned, long-lived device keys with one-shot encapsulation; there is no Double Ratchet/MLS, forward secrecy, automatic identity-key rotation, key recovery, or multi-device sync. A compromised/removed device key is not remotely rotated out of old conversations. Obtain an independent security review before relying on the app for sensitive communications.
+- No group-chat conversation, group ownership/admin roles, membership change protocol, or group-key management is implemented yet. Multi-recipient file delivery is not group chat; the relay can see each selected mailbox ID.
+- The relay and network can observe connection IPs, timing, ciphertext lengths, mailbox IDs and selected file recipients. HTTPS protects the connection to the relay, not metadata from the relay operator. Mainland China/VPN-free access, cross-border latency, and millisecond delivery have not been measured or guaranteed.
+- SQLite, identity private key, local message history, and bearer tokens are stored without app-layer encryption. Protect the OS user account and disk. Losing/uninstalling this device can make its identity and history unrecoverable.
+- The Android ARM64 test build compiles in the supplied dev environment. No physical phone/emulator was connected, so file-picker, install, network and lifecycle smoke tests remain outstanding. The test-signed APK is not a production distribution build.
+- This phase does not configure, contact, or deploy to any VPS. Do not place server SSH credentials in the app or repository. Rotate any credential previously shared in chat.
+
+## Browser preview and Windows development
+
+```powershell
+npm ci
+npm run build
+npm run dev
+```
+
+The browser preview is synthetic and non-persistent. Native picker, local SQLite and relay commands require the Tauri app.
+
+For Windows development/build (MSVC toolchain, Microsoft C++ Build Tools, and WebView2 required):
+
+```powershell
+npx tauri dev
+npx tauri build --no-bundle
+```
+
+For native-core checks:
+
+```powershell
+cargo test --manifest-path src-tauri/Cargo.toml --lib
+cargo clippy --manifest-path src-tauri/Cargo.toml --lib -- -D warnings
+```
+
+## Android
+
+Android Studio, JDK 17, Android SDK Platform 36, Build-Tools 36, NDK 27.3, and Rust target `aarch64-linux-android` are required. The generated Android Studio project is checked in under `src-tauri/gen/android`; SDK-local files, build outputs, and signing keys must stay out of Git.
+
+```powershell
+npx tauri android dev --open
+npx tauri android build --apk --target aarch64 --ci
+```
+
+An `--ci` release APK is unsigned unless a private signing configuration is explicitly provided. Do not publish credentials or a signing key.

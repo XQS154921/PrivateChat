@@ -1,22 +1,23 @@
-# Private Chat — relay phase 1
+# Private Chat — Windows / Android client phase 1
 
-A self-hosted Rust relay and shared-client-core scaffold for a planned Windows/Android private messenger. The relay is runnable; the end-to-end encrypted client and GUI are not implemented yet. Do not use it for real confidential conversations until clients encrypt content with an audited protocol.
+A self-hosted Rust relay and shared Rust client core for an early Tauri 2 Windows/Android messenger. Verified one-to-one E2EE text, local SQLite state, and targeted resumable encrypted file delivery are now wired end to end. This is a test prototype, not an independently audited or production-secure messenger.
 
-## Confirmed product constraints
+## Product constraints
 
 - A device is its own identity; no phone/email registration and no history synchronization.
-- Windows and Android clients will share platform-neutral Rust primitives.
-- One-to-one and group messages, text, images, and files are planned.
+- Windows and Android clients share the same Rust client core.
+- One-to-one text and targeted file/image delivery are implemented. Group chat/administration and group key management remain planned, not implemented.
 - Relay stores opaque encrypted message envelopes and file bytes only; it does not have decryption keys.
 - Undelivered messages and file sessions expire seven days after creation. A message is deleted after its recipient acknowledges durable local receipt.
 - Files go to explicitly selected device mailboxes. Each selected recipient can download only until that device acknowledges completion. The object is removed after all selected devices complete, or sooner if the sender deletes it.
 - Files are chunked at 8 MiB, resumable by querying uploaded chunk status, with a hard 10 GiB object limit.
-- Planned group limits at creation: 5 / 10 / 50 / 100 / 500 / 1,000 device identities. This relay does not yet implement group creation, QQ-like owner/admin/member management, membership, or MLS/key updates.
+- Planned group limits at creation: 5 / 10 / 50 / 100 / 500 / 1,000 device identities. The relay does not implement group creation, QQ-like owner/admin/member management, membership, or MLS/key updates.
 
 ## Repository layout
 
 - server/ — Axum HTTP relay, SQLite metadata, file chunk store and expiry cleanup.
-- crates/client-core/ — platform-neutral file chunk and mailbox types, ready to grow into the Windows/Android shared core.
+- crates/client-core/ — shared Windows/Android Rust core for authenticated message envelopes, local SQLite/outbox, encrypted attachments, and resumable transfers.
+- apps/client/ — Tauri 2 + React chat UI, device verification and native file workflow. See [apps/client/README.md](apps/client/README.md) for security limits and build steps.
 - docs/architecture.md — architecture and threat model.
 - docs/protocol-v1-proposal.md — implemented HTTP v1 contract and remaining client-side security work.
 - deploy/ — systemd and Caddy examples for a Linux VPS.
@@ -40,6 +41,12 @@ Run checks:
     cargo test --workspace
     cargo clippy --workspace --all-targets -- -D warnings
 
+## Client development (Windows / Android)
+
+The shared native client core handles manual safety-code verification, encrypted direct text, local persistence, and encrypted selected-recipient files. It does not yet implement group chat/key management, forward secrecy, notifications, or background transfers. Read the client security limitations before handling sensitive content.
+
+Windows browser preview/development: from `apps/client`, run `npm ci`, `npm run build`, then `npx tauri dev`. Android project/build instructions are in the client README. Linux desktop client packaging is out of scope; the existing Linux relay deployment examples are separate.
+
 ## Relay API overview
 
 - POST /v1/mailboxes — enroll with X-Enrollment-Token; returns mailbox ID plus separate read/write bearer tokens once.
@@ -57,7 +64,7 @@ See the protocol document for payloads and authorization. WebSockets/push notifi
 
 ## Security and deployment status
 
-Mailboxes use random 256-bit bearer tokens; only SHA-256 token hashes are stored. The relay stores ciphertext bytes but can observe mailbox IDs, selected recipient IDs, timing, sizes, IP/network metadata and traffic patterns. Chunk hashes protect transfer integrity, not confidentiality. Client-side end-to-end encryption is mandatory future work. Local client database encryption (not planned per your stated preference; protect the Windows/Android account instead), key recovery/revocation, contact QR codes, group administration, rate limiting, storage quotas, backups and production monitoring are not implemented.
+Mailboxes use random 256-bit bearer tokens; only SHA-256 token hashes are stored. Clients use one-shot authenticated HPKE with manually pinned device keys and per-file authenticated chunk encryption. This protocol has not received an independent security audit and does not provide forward secrecy, key recovery/rotation, or group messaging. The client stores its private key, bearer tokens, contacts, messages and received files locally without app-layer encryption, per the stated preference. Protect the Windows/Android user profile and device; relay operators can still observe recipient IDs, sizes, timing, IP/network metadata and traffic patterns. Rate limiting, production backups/monitoring and deployment hardening are not implemented.
 
 The relay limits active file reservation to 12 GiB by default (configurable with RELAY_MAX_STORAGE_GIB, minimum 10 GiB), and caps concurrent HTTP requests at eight. The relay has no TLS server; deploy behind an HTTPS reverse proxy with a domain and certificate. A London VPS cannot guarantee VPN-free reachability or millisecond delivery from mainland China. No VPS has been contacted or modified as part of this code change.
 

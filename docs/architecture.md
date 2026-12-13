@@ -1,59 +1,71 @@
 # Architecture and threat model
 
-## Scope of this phase
+## Scope and status
 
-This repository implements a self-hosted encrypted-blob relay. It does not yet implement Windows or Android user interfaces, contact QR codes, group membership, or client-side end-to-end encryption. The Rust client-core crate contains only neutral transfer primitives. Until audited client encryption is integrated and reviewed, sending actual private conversations through the relay is unsafe.
+The Windows and Android client shares one Rust core for identity, SQLite state, cryptographic envelopes, file staging and relay HTTP. The interface is React/TypeScript in a Tauri 2 WebView. Linux desktop client, group chat, deployment, push notifications and production hardening are out of scope for this phase.
 
-## Confirmed requirements
+### Implemented
 
-- Windows and Android clients, with a shared Rust core.
-- Group membership caps selected at creation: 5, 10, 50, 100, 500, or 1,000 device identities; each device is counted separately, including the owner. QQ-like owner/admin/member management is planned for the client phase.
-- Device-local identity; no email/phone signup and no history sync between devices.
-- Text, image, and file messages; one-to-one and groups planned.
-- Messages/files are intended to be encrypted on the sending device. Server stores only opaque ciphertext.
-- Messages: acknowledge after durable client receipt, then delete; otherwise expire after seven days.
-- Files: sender selects one or more recipient devices; each recipient acknowledges after complete verified receipt. A recipient loses access after its own acknowledgement. The shared server object is deleted after every selected recipient has acknowledged, or immediately when the sender deletes it. All sessions expire seven days after creation.
-- File limit: 10 GiB; transfer uses 8 MiB chunks and missing-chunk status for resume.
-- London single-node VPS; VPN-free use in mainland China is a goal to test, not a guarantee.
+- Standalone device mailbox enrollment and public PC2 address cards.
+- Manual safety-code verification and pinned one-to-one public keys.
+- One-shot authenticated HPKE text envelopes; local durable receive/de-duplication before relay ACK; seven-day queued-message expiry.
+- SQLite-only device-local contacts, cursor, messages and file-task state. Retryable local text outbox.
+- Authenticated chunked file/image encryption, multi-device explicit recipients, resumable transfers, durable receive, per-device completion and sender revocation.
+- Responsive Windows/Android client interface and desktop browser mock preview.
 
-## Planned topology
+### Not implemented
 
-    Windows app ─┐
-                  ├─ shared Rust client core ─ HTTPS ─ Rust relay on user VPS
-    Android app ─┘
+Group conversations or group membership/key updates; Double Ratchet/MLS or forward secrecy; key rotation, account recovery and cross-device sync; read/delivery receipts; notifications/background transfers; an independent security audit; physical Android phone/emulator testing; production signing/deployment. The app has not been tested from mainland China and does not promise reachability or a millisecond delivery SLA.
 
-The relay stores opaque envelopes in SQLite and opaque file chunks on disk. Contacts and local chat history belong in client storage. Per the user's preference, the planned local chat database will not be encrypted at rest; anyone with access to an unlocked device/profile may be able to read it. There is no message-body parser or decryption key in the relay.
+## Product constraints
 
-## Identity and authorization
+- Each installation is an independent device identity; no phone/email signup and no history synchronization.
+- Messages and file metadata/content are encrypted by the client. The relay only stores opaque envelopes and encrypted file chunks, but observes IDs, recipient selection, timing, sizes and network metadata.
+- Message queues and file sessions expire seven days after relay acceptance/creation. A message is acknowledged after durable local handling. Each file recipient acknowledges after authenticated local storage; the shared object is deleted when all selected recipients complete or the sender revokes it.
+- Files use 8 MiB chunks, resume from durable chunk boundaries, and are limited to 10 GiB each. Group-size choices 5/10/50/100/500/1000 are a future group-chat requirement; they are not a functioning group feature.
+- A user's London VPS is the configured deployment target, not contacted or changed by this implementation. Mainland China VPN-free reachability and latency must be tested on real carriers.
 
-- An operator-held enrollment secret gates creation of device mailboxes; it is not an email/phone registration and is not shown to the relay as an account profile.
-- A created device receives a random mailbox ID and independent 256-bit read and write bearer tokens. Only SHA-256 token hashes are stored. Secrets are returned once and must be saved by a client in the platform secure store.
-- Read token: fetch mailbox/file status, download selected file chunks, and acknowledge receipt. Write token: send messages, create/upload files, and delete the sender's file.
-- File create records an explicit allow-list of recipient mailbox IDs. Sender can inspect recipient completion, but a recipient cannot enumerate other recipients.
-- Authorization is device-level. The relay does not verify a human-readable contact identity or device public-key binding yet.
+## Data flow
 
-## Data path and expiry
+    Windows Tauri ─┐
+                    ├─ shared Rust client core ─ HTTPS polling ─ self-hosted relay
+    Android Tauri ──┘
 
-1. Client must encrypt message/file bytes before any relay request.
-2. Message bytes are queued against a destination device mailbox and receive a fixed seven-day expiry.
-3. Receiver polls, durably saves and verifies a message, then acknowledges it. Relay deletes the message immediately.
-4. Sender creates a file session with declared ciphertext length and a selected recipient list. Session TTL begins at creation.
-5. Sender uploads exact-size chunks. Each chunk is independently SHA-256 checked and safely written to disk; repeating an identical chunk is idempotent; a different body for an existing index conflicts.
-6. Authorized recipients query upload status, download chunks, verify, decrypt, and durably save the reconstructed file locally before acknowledging completion. The server closes that device's access on acknowledgement.
-7. Once all selected devices acknowledge, or the sender invokes delete, chunk bytes are removed. Cleanup also deletes expired data at process startup and at least once per minute.
+The relay uses SQLite for mailbox metadata/ciphertext queues and disk for encrypted file chunks. On each client, SQLite is under the OS application-private directory and is intentionally plaintext at rest. Account row includes the identity secret and bearer tokens. Contacts, verification status, local plaintext message history and file descriptors are local-only. No private signing key or file key is included in the address card or relay request metadata.
+
+## Device identity and verification
+
+1. Enrollment returns a random mailbox UUID and distinct random 256-bit read/write bearer tokens. The client generates an X25519 identity key locally. The enrollment token is used transiently and is not persisted.
+2. A PC2 card is URL-safe Base64 JSON with versioned relay origin, public mailbox UUID, device public key and display name. It contains no bearer credentials or secret key. A relay-origin mismatch and a public-key change for an existing mailbox are rejected.
+3. Both users compare the same 128-bit-derived, eight-group safety code through another trusted channel. Only an explicit local confirmation pins the key and unlocks sending. This manual check is essential; a copied card by itself is not trust verification.
+4. HPKE auth-mode uses X25519/HKDF-SHA256/ChaCha20-Poly1305. Associated context binds protocol version, both device IDs and keys, and relay origin. Sender identity is authenticated against the pinned contact key.
+5. This is a static-key, one-shot message design, **not** Double Ratchet: it does not provide forward secrecy or post-compromise recovery. Device key replacement requires a manual, out-of-band rebuild/reverification and is not yet supported. No independent cryptographic audit has been done.
+
+## Message receive and expiry
+
+1. A visible app polls the mailbox roughly every two seconds. A local sequence cursor and each returned opaque packet are committed transactionally before the cursor advances.
+2. Envelopes from a known, manually verified public key are authenticated/decrypted. Message UUIDs are unique per sender to discard relay redelivery. Unknown contacts remain as encrypted local pending packets until verification or the relay's seven-day expiry.
+3. The plaintext conversation row (or encrypted pending packet) is durably committed in SQLite before the local client calls relay ACK. A failed ACK is retried; an already accepted duplicate is idempotently ignored. No ACK means the relay retains the packet until seven days.
+4. Outgoing text has a bounded local queue. A timeout may be retried using the same message UUID; the receiver de-duplicates it. The client never tries to relay an outgoing item after its seven-day deadline. Local history is not automatically synchronized or deleted.
+
+## File flow
+
+1. The client accepts a native file handle, streams the source through XChaCha20-Poly1305 with a fresh random per-file key and independent per-chunk nonces, and writes an encrypted app-private spool. Each 8 MiB chunk is authenticated; a plaintext SHA-256 digest is included in the encrypted descriptor. Only the descriptor name, file key, digest and per-chunk tags are transmitted inside the recipient-authenticated envelope.
+2. The relay session separately receives declared encrypted size and selected mailbox IDs. It sees size, recipients and traffic metadata, not the filename, file key or plaintext. Only one ciphertext object is uploaded for multiple selected recipients.
+3. Upload status and idempotent chunk hashes enable resuming interrupted uploads. The sender dispatches each verified recipient a separate HPKE envelope only after upload completes. A failed send is retried without re-uploading stored chunks.
+4. A recipient downloads into a local partial file, verifies each AEAD tag before writing plaintext and checks the complete plaintext digest. The file is atomically renamed/published only after all checks pass. The client then marks the per-device download complete; a stable local saved copy allows an idempotent completion retry.
+5. The shared server object is removed after all selected recipients finish or the sender revokes it; uncompleted server sessions expire seven days after creation. Revocation cannot erase already saved plaintext. Transfer currently runs only while the app is open. Local download files are intentionally unencrypted at rest.
 
 ## Threat model
 
-Protected (once real clients encrypt correctly): relay disk/database readers and relay operators should not learn message/file plaintext. Bearer secrets are stored as hashes, not plaintext.
+**Intended protection:** from a passive relay operator/disk reader, message body and file contents/name/key are protected by client-side cryptography, assuming keys and endpoints are honest. HTTPS also protects bearer credentials in transit to the relay.
 
-Not protected: IP addresses, timing, traffic sizes, sender/recipient mailbox IDs, file target list, availability, compromised endpoints, screen captures, or information a recipient copies elsewhere. Cloud provider and network operators may observe connections. The current relay does not hide group/file metadata. Logical deletion is not a promise of forensic erasure from SSD wear-leveling, filesystem snapshots or backups.
+**Visible to relay/network:** source IP, timing, message and encrypted-file sizes, mailbox IDs, recipient selection, connection metadata, traffic pattern and relay availability. The relay can drop/delay/reorder/duplicate traffic; AEAD and replay IDs protect content authenticity/de-duplication, not availability.
 
-Not yet implemented: cryptographic client identity/key binding, audited one-to-one/group E2EE, group key rotation and removal, account/device recovery/revocation, local database encryption, rate limiting, abuse monitoring, backup/restore, WebSocket push, TLS termination, and production operational hardening. The relay does enforce a configurable 10 GiB–1 TiB active file reservation cap (12 GiB default), 1,000-message/64 MiB pending limit per mailbox, and eight concurrent requests; these are coarse resource safeguards, not rate limiting. Do not expose the current relay as a public service until rate and disk safeguards are added and deployment is reviewed.
+**Not protected:** a compromised/unlocked client, malware, screenshots, recipient copying/exporting, OS-profile access to plaintext SQLite or saved files, a leaked bearer token/key, bad/out-of-band identity verification, social engineering, cloud/network metadata, storage wear-leveling/backups, or traffic analysis. Logical deletion is not forensic erasure.
 
-## Performance notes
+The relay still lacks production rate limiting, monitoring/backup design and security review. Its disk/request quotas are coarse resource safeguards only. TLS must terminate at a correctly configured HTTPS proxy. Do not expose this prototype as a public production service.
 
-Rust is used for low-overhead server and shared logic, but language choice alone does not guarantee fast end-to-end delivery. Current server uses HTTPS polling (when deployed behind a TLS proxy), bounded message payloads and chunked streaming requests; large file use depends on client/server bandwidth, disk and routing. London-to-China latency and reachability must be measured on the target carriers. A single VPS has no failover.
+## Performance and deployment boundary
 
-## Deployment boundary
-
-The server binds to loopback by default and has no built-in TLS. Use the provided systemd/Caddy examples with a DNS name, valid HTTPS certificate and a strong enrollment secret. No server login or deployment was performed while implementing this repository.
+Rust can reduce runtime overhead but does not determine end-to-end latency by itself. Current message delivery uses HTTPS polling, not an instant push socket; latency includes polling interval, network RTT and app scheduling. A single London VPS can have cross-border delay or carrier-dependent blocking and has no failover. Benchmark with the target device/network. No VPS access or deployment was performed for this client phase.

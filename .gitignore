@@ -4,3 +4,17 @@
 *.sqlite-shm
 *.sqlite-wal
 /data/
+
+# Tauri/React client build products
+apps/client/node_modules/
+apps/client/dist/
+apps/client/tsconfig.tsbuildinfo
+apps/client/src-tauri/target/
+apps/client/src-tauri/gen/schemas/
+
+/work/
+apps/client/src-tauri/icons/ios/
+apps/client/src-tauri/icons/icon.icns
+*.jks
+*.keystore
+client-state.json*

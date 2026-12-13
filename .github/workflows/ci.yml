@@ -19,6 +19,57 @@ jobs:
         run: cargo test --workspace
       - name: Lint
         run: cargo clippy --workspace --all-targets -- -D warnings
+  client-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/client/package-lock.json
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Build client UI
+        working-directory: apps/client
+        run: |
+          npm ci
+          npm run build
+      - name: Test Windows client shell
+        run: cargo test --manifest-path apps/client/src-tauri/Cargo.toml --lib
+      - name: Check Windows client formatting
+        run: cargo fmt --manifest-path apps/client/src-tauri/Cargo.toml -- --check
+  client-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/client/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK components
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.3.13750724"
+      - name: Install Rust Android target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - name: Build Android ARM64 APK
+        working-directory: apps/client
+        run: |
+          npm ci
+          npx tauri android build --apk --target aarch64 --ci
+      - uses: actions/upload-artifact@v4
+        with:
+          name: private-chat-android-arm64-unsigned
+          path: apps/client/src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 14
   linux-release:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest

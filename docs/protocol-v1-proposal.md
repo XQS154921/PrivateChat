@@ -16,6 +16,14 @@ Response 201 (shown once):
 
 The relay stores token hashes. Read and write tokens are separate 256-bit random bearer secrets. Do not log, share, or commit them.
 
+## Client-side envelope (implemented; not part of relay parsing)
+
+- Address cards use `PC2-` plus URL-safe Base64 JSON with `version: 2`, canonical relay origin, public mailbox UUID, X25519 public key and display name. They contain no secrets. A 128-bit hash-derived safety code is shown as eight four-hex-character groups. Both endpoints independently pin the peer only after separately comparing the complete code.
+- A message packet starts with the `PC2` marker and claimed sender mailbox UUID, followed by the HPKE encapsulation and authenticated ciphertext. The authenticated context binds protocol, both device IDs/public keys and relay origin. Content JSON has a per-sender UUID for duplicate suppression and either text or an attachment descriptor.
+- The HPKE suite is X25519/HKDF-SHA256/ChaCha20-Poly1305 in authenticated mode. This static-device-key design has **no forward secrecy, ratchet, recovery, or group key management**. It has not been independently audited.
+- Attachment content is streamed into 8 MiB XChaCha20-Poly1305 chunks under a fresh random per-file key. Filename, key, per-chunk tags and plaintext digest are only in separately authenticated recipient envelopes; encrypted bytes are shared across selected recipients. The relay sees encrypted object size, recipient mailbox IDs and timing.
+- The client stores identity secrets and local data in plaintext-at-rest SQLite, as requested. The browser preview does not use this protocol or connect to a relay.
+
 ## Messages
 
 POST /v1/mailboxes/{mailbox_id}/messages (write token)

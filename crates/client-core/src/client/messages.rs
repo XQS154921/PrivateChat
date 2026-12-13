@@ -1,0 +1,238 @@
+use super::*;
+use crate::crypto::Attachment;
+
+#[derive(Serialize)]
+pub struct Message {
+    pub seq: i64,
+    pub mine: bool,
+    pub body: String,
+    pub at: i64,
+    pub state: String,
+    pub file: Option<FileView>,
+}
+#[derive(Serialize, Deserialize)]
+struct Envelope {
+    mid: Uuid,
+    content: Content,
+}
+#[derive(Serialize, Deserialize)]
+pub(super) enum Content {
+    Text(String),
+    File {
+        remote: Uuid,
+        descriptor: Attachment,
+    },
+}
+const MAX_TEXT: usize = 32 * 1024;
+fn good_text(text: &str) -> bool {
+    !text.trim().is_empty() && text.len() <= MAX_TEXT
+}
+
+impl Client {
+    pub fn history(&self, peer: &str, before: Option<i64>) -> Result<Vec<Message>> {
+        let db = self.db()?;
+        let mut stmt=db.prepare("SELECT seq,mine,body,at,state,file,expires FROM messages WHERE peer=? AND seq<? ORDER BY seq DESC LIMIT 60")?;
+        let mut rows = stmt.query(params![peer, before.unwrap_or(i64::MAX)])?;
+        let mut messages = Vec::new();
+        while let Some(row) = rows.next()? {
+            let id: Option<String> = row.get(5)?;
+            messages.push(Message {
+                seq: row.get(0)?,
+                mine: row.get(1)?,
+                body: row.get(2)?,
+                at: row.get(3)?,
+                state: {
+                    let state: String = row.get(4)?;
+                    if state == "queued" && row.get::<_, i64>(6)? <= now() {
+                        "expired".into()
+                    } else {
+                        state
+                    }
+                },
+                file: id.map(|id| self.file_view(&db, id)).transpose()?,
+            });
+        }
+        messages.reverse();
+        Ok(messages)
+    }
+    pub fn mark_read(&self, peer: &str, through: i64) -> Result<()> {
+        self.db()?.execute(
+            "UPDATE messages SET unread=0 WHERE peer=? AND seq<=? AND unread=1",
+            params![peer, through],
+        )?;
+        Ok(())
+    }
+    pub fn queue_text(&self, peer: &str, text: &str) -> Result<i64> {
+        if !good_text(text) {
+            return Err(Error::Input("消息不能为空，最多 32 KiB"));
+        }
+        let db = self.db()?;
+        Self::address(&db, peer, true)?;
+        let (count,bytes):(usize,usize)=db.query_row("SELECT COUNT(*),COALESCE(SUM(length(body)),0) FROM messages WHERE mine=1 AND state='queued' AND expires>?",[now()],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        if count >= 1000 || bytes.saturating_add(text.len()) > 64 * 1024 * 1024 {
+            return Err(Error::Input("本机待发送队列已满，请检查网络并稍后重试"));
+        }
+        db.execute(
+            "INSERT INTO messages(peer,mid,mine,body,at,state,expires) VALUES(?,?,1,?,?,'queued',?)",
+            params![peer, Uuid::new_v4().to_string(), text, now(),now()+7*86400],
+        )?;
+        Ok(db.last_insert_rowid())
+    }
+    pub async fn send_text(&self, seq: i64) -> Result<()> {
+        let (peer,mid,text):(String,String,String)=self.db()?.query_row(
+            "SELECT peer,mid,body FROM messages WHERE seq=? AND file IS NULL AND mine=1 AND state='queued' AND expires>?",
+            params![seq,now()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))
+        ).optional()?.ok_or(Error::Input("此消息已过期或已经发送"))?;
+        self.dispatch(&peer, &mid, Content::Text(text)).await
+    }
+    pub(super) async fn dispatch(&self, peer: &str, mid: &str, content: Content) -> Result<()> {
+        let me = self.session()?;
+        let to = {
+            let db = self.db()?;
+            Self::address(&db, peer, true)?
+        };
+        let envelope = Envelope {
+            mid: Uuid::parse_str(mid).map_err(|_| Error::Interrupted)?,
+            content,
+        };
+        let wire = me.account.identity.seal(
+            me.address.id,
+            to,
+            &me.account.origin,
+            &serde_json::to_vec(&envelope)?,
+        )?;
+        me.relay
+            .send_ciphertext(&me.account.mailbox, peer, &wire)
+            .await?;
+        self.db()?.execute(
+            "UPDATE messages SET state='sent' WHERE peer=? AND mine=1 AND mid=?",
+            params![peer, mid],
+        )?;
+        Ok(())
+    }
+    // The encrypted message ID is stable across network retries. Relay IDs are untrusted.
+    fn receive(db: &Connection, me: &Session, peer: &str, packet: &[u8]) -> Result<bool> {
+        let address = Self::address(db, peer, true)?;
+        let Ok(plain) =
+            me.account
+                .identity
+                .open(me.address.id, address, &me.account.origin, packet)
+        else {
+            return Ok(false);
+        };
+        let Ok(envelope) = serde_json::from_slice::<Envelope>(&plain) else {
+            return Ok(false);
+        };
+        let mid = envelope.mid.to_string();
+        if db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE peer=? AND mine=0 AND mid=?)",
+            params![peer, mid],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Ok(false);
+        }
+        let (body, file) = match envelope.content {
+            Content::Text(text) if good_text(&text) => (text, None),
+            Content::File { remote, descriptor } if descriptor.validate().is_ok() => {
+                let id = Uuid::new_v4().to_string();
+                db.execute("INSERT INTO files(id,remote,outgoing,descriptor,state) VALUES(?,?,0,?,'offered')",params![id,remote.to_string(),serde_json::to_vec(&descriptor)?])?;
+                (descriptor.name.clone(), Some(id))
+            }
+            _ => return Ok(false),
+        };
+        db.execute("INSERT INTO messages(peer,mid,mine,body,at,state,file,unread,expires) VALUES(?,?,0,? ,?,'received',?,1,?)",params![peer,mid,body,now(),file,now()+7*86400])?;
+        Ok(true)
+    }
+    fn process_pending(&self, me: &Session) -> Result<usize> {
+        let mut db = self.db()?;
+        let tx = db.transaction()?;
+        tx.execute("DELETE FROM pending WHERE expires<=?", [now()])?;
+        let packets = {
+            let mut q=tx.prepare("SELECT p.id,p.peer,p.packet FROM pending p JOIN contacts c ON p.peer=c.peer AND c.verified=1 WHERE packet IS NOT NULL ORDER BY p.rowid LIMIT 32")?;
+            let rows = q.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Vec<u8>>(2)?,
+                ))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let mut added = 0;
+        for (id, peer, packet) in packets {
+            // Reject unauthenticated data without blocking other senders' queues.
+            added += usize::from(Self::receive(&tx, me, &peer, &packet)?);
+            tx.execute("UPDATE pending SET packet=NULL WHERE id=?", [id])?;
+        }
+        tx.commit()?;
+        Ok(added)
+    }
+    pub async fn poll(&self) -> Result<usize> {
+        let _guard = self.sync.lock().await;
+        let me = self.session()?;
+        let cursor = self
+            .db()?
+            .query_row("SELECT cursor FROM account", [], |r| r.get(0))?;
+        let page = me
+            .relay
+            .poll_ciphertext(&me.account.mailbox, cursor, 32)
+            .await?;
+        if !page.messages.is_empty() {
+            let mut db = self.db()?;
+            let tx = db.transaction()?;
+            let mut last = cursor;
+            for message in page.messages {
+                if message.sequence <= last || Uuid::parse_str(&message.message_id).is_err() {
+                    return Err(Error::Input("中继返回了无效的消息序号"));
+                }
+                last = message.sequence;
+                let packet = B64.decode(message.ciphertext_b64).unwrap_or_default();
+                let hint = Identity::sender_hint(&packet).ok();
+                let expires = message.expires_at.min(now() + 7 * 86400);
+                tx.execute(
+                    "INSERT OR IGNORE INTO pending(id,peer,packet,expires) VALUES(?,?,?,?)",
+                    params![
+                        message.message_id,
+                        hint.unwrap_or_default().to_string(),
+                        hint.map(|_| packet),
+                        expires
+                    ],
+                )?;
+            }
+            tx.execute("UPDATE account SET cursor=?", [last])?;
+            tx.commit()?;
+        }
+        let added = self.process_pending(me)?;
+        let ids = {
+            let db = self.db()?;
+            let mut q =
+                db.prepare("SELECT id FROM pending WHERE packet IS NULL ORDER BY rowid LIMIT 64")?;
+            let rows = q.query_map([], |row| row.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for id in ids {
+            match me.relay.acknowledge_message(&me.account.mailbox, &id).await {
+                Ok(()) | Err(RelayError::HttpStatus(404)) => {
+                    self.db()?.execute("DELETE FROM pending WHERE id=?", [id])?;
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let _ = self.flush_outbox().await;
+        Ok(added)
+    }
+    async fn flush_outbox(&self) -> Result<()> {
+        let pending = {
+            let db = self.db()?;
+            let mut q=db.prepare("SELECT m.seq FROM messages m JOIN contacts c ON c.peer=m.peer WHERE m.mine=1 AND m.file IS NULL AND m.state='queued' AND m.expires>? AND c.verified=1 ORDER BY m.seq LIMIT 16")?;
+            let rows = q.query_map([now()], |r| r.get::<_, i64>(0))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for seq in pending {
+            if self.send_text(seq).await.is_err() {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
