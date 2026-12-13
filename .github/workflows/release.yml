@@ -23,6 +23,10 @@ jobs:
           cache: npm
           cache-dependency-path: apps/client/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
+      - name: Install MSI and NSIS toolchains
+        run: |
+          choco install wixtoolset --yes --no-progress --version=3.14.1.20250415
+          choco install nsis --yes --no-progress --version=3.12.0
       - name: Build Windows installers
         working-directory: apps/client
         run: |

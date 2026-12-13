@@ -39,6 +39,10 @@ jobs:
         run: cargo test --manifest-path apps/client/src-tauri/Cargo.toml --lib
       - name: Check Windows client formatting
         run: cargo fmt --manifest-path apps/client/src-tauri/Cargo.toml -- --check
+      - name: Install MSI and NSIS toolchains
+        run: |
+          choco install wixtoolset --yes --no-progress --version=3.14.1.20250415
+          choco install nsis --yes --no-progress --version=3.12.0
       - name: Build Windows installers
         working-directory: apps/client
         run: npx tauri build --bundles nsis,msi --ci
