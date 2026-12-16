@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { Check, ChevronDown, KeyRound } from "lucide-react";
 import { AttachmentCard, type Action } from "./AttachmentCard";
+import { avatarTone, initial } from "./avatar";
 import { call, clock, day, preview, type Contact, type FileView, type Message } from "./api";
 
 type HistoryPage = { messages: Message[]; hasOlder: boolean };
 type Props = {
   active: Contact;
+  localName: string;
   revision: number;
   foreground: boolean;
   jump: number;
@@ -19,13 +21,12 @@ type Props = {
   failed: (error: unknown) => void;
 };
 
-const first = (name: string) => Array.from(name)[0]?.toUpperCase();
 const emptyHistory: HistoryPage = { messages: [], hasOlder: false };
 const atBottom = (node: HTMLElement) =>
   node.clientHeight > 0 && node.scrollHeight - node.scrollTop - node.clientHeight <= 2;
 
 export function Conversation({
-  active, revision, foreground, jump, demoMessages, working, sending, act, retry,
+  active, localName, revision, foreground, jump, demoMessages, working, sending, act, retry,
   verify, refreshUnread, failed,
 }: Props) {
   const peer = active.mailboxId;
@@ -132,10 +133,10 @@ export function Conversation({
       setAtLatest(follow.current);
     }}>
       {!hasMessages ? <div className="conversation-empty">
-        <div className="large-avatar avatar-0">{first(active.displayName)}</div>
-        <h1>{active.displayName}</h1>
+        <div className={`large-avatar ${avatarTone(peer)}`} aria-hidden="true">{initial(active.displayName)}</div>
+        <h2>{active.displayName}</h2>
         <p>{active.verified ? "设备身份已核验，发一条消息吧。" : "双方都需要添加对方的地址卡并核验。"}</p>
-        <button className="text-button" onClick={verify}><KeyRound size={16}/>查看安全码</button>
+        {!preview && <button className="text-button" onClick={verify}><KeyRound size={16} aria-hidden="true"/>查看安全码</button>}
       </div> : <div className="message-stack" ref={stack}>
         {history.hasOlder && <button className="older" disabled={loadingOlder} onClick={() => void older()}>
           {loadingOlder ? "正在加载…" : "查看更早的消息"}
@@ -143,10 +144,10 @@ export function Conversation({
         {messages.map((message, index) => <div className="message-group" key={message.seq} data-seq={message.seq}>
           {(!index || day(message.at) !== day(messages[index - 1].at)) && <div className="conversation-meta">
             <span className="date-pill">{day(message.at)}</span>
-            {preview && "演示对话，不会发送或保存"}
           </div>}
           <div className={`message-row ${message.mine ? "mine" : "theirs"}`}>
-            {!message.mine && <span className="avatar avatar-0 message-avatar">{first(active.displayName)}</span>}
+            <span className={`avatar message-avatar ${message.mine ? "avatar-self" : avatarTone(peer)}`}
+              aria-hidden="true">{initial(message.mine ? localName : active.displayName)}</span>
             <div className={`bubble-wrap ${message.mine ? "own-bubble-wrap" : ""}`}>
               <div className="message-bubble">
                 {message.file ? <AttachmentCard message={message} act={act} working={working.includes(message.file.id)}/> : message.body}
@@ -154,7 +155,7 @@ export function Conversation({
               <div className="message-time">
                 {clock(message.at)}
                 {message.mine && !message.file && (
-                  preview ? " · 演示" :
+                  preview ? null :
                   message.state === "sent" ? <span title="中继已接收，尚无已读回执"><Check size={14}/>已发送</span> :
                   message.state === "expired" ? "未送达 · 已过期" :
                   sending.includes(message.seq) ? "发送中" :
