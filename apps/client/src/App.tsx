@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowLeft, Check, ChevronDown, Clipboard, FileLock2, ImagePlus, KeyRound, LockKeyhole, MessageCircle, Paperclip, Plus, RefreshCw, Search, Send, Server, Settings2, ShieldAlert, ShieldCheck, UserPlus, UsersRound, X } from "lucide-react";
-import { AttachmentCard, type Action } from "./AttachmentCard";
-import { call, clock, day, demo, empty, friendly, preview, samples, type FileView, type Message, type Snapshot } from "./api";
+import type { Action } from "./AttachmentCard";
+import { Conversation } from "./Conversation";
+import { useAppPresence, useInboxPolling } from "./useInboxPolling";
+import { call, clock, day, demo, empty, friendly, preview, samples, type FileView, type Snapshot } from "./api";
 import "./styles.css";
 
 const titles = { connect: "连接自建服务器", contact: "添加联系人", device: "本机设备", verify: "核验设备身份", file: "指定收件人", revoke: "撤销文件", image: "查看图片" };
@@ -17,13 +19,11 @@ function App() {
   const [peer, setPeer] = useState(preview ? "demo" : "");
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
-  const [offline, setOffline] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
   const [invite, setInvite] = useState("");
   const [mobileOpen, setMobileOpen] = useState(false);
   const [drafts, setDrafts] = useState<Record<string,string>>({});
-  const [messages, setMessages] = useState<Message[]>(preview ? samples : []);
-  const [hasOlder, setHasOlder] = useState(false);
+  const [demoMessages, setDemoMessages] = useState(samples);
+  const [jumps, setJumps] = useState<Record<string, number>>({});
   const [sending, setSending] = useState<number[]>([]);
   const [working, setWorking] = useState<string[]>([]);
   const [targets, setTargets] = useState<string[]>([]);
@@ -32,11 +32,8 @@ function App() {
   const [removal, setRemoval] = useState<FileView | null>(null);
   const [staging, setStaging] = useState(false);
   const [revision, setRevision] = useState(0);
-  const [visible, setVisible] = useState(!document.hidden);
+  const { visible, foreground } = useAppPresence();
   const dialogRef = useRef<HTMLElement>(null);
-  const scroll = useRef<HTMLElement>(null);
-  const atBottom = useRef(true);
-  const polling = useRef(false);
   const queued = useRef(false);
   const snapshotRequest = useRef(0);
   const active = snapshot.contacts.find(c => c.mailboxId === peer);
@@ -44,82 +41,31 @@ function App() {
   const configured = !!snapshot.mailboxId;
   const contacts = snapshot.contacts.filter(c => c.displayName.toLowerCase().includes(query.trim().toLowerCase()));
   const open = (next: Modal | null) => { setError(""); setModal(next); if (next !== "image") setPicture(""); if (next === "contact" || next === null) setInvite(""); };
-  const failed = (e: unknown) => setError(friendly(e));
+  const failed = useCallback((e: unknown) => setError(friendly(e)), []);
+  const requestJump = (id: string) =>
+    setJumps(values => ({ ...values, [id]: (values[id] ?? 0) + 1 }));
   const changePeer = (id: string) => {
-    if (id !== peer) { setMessages([]); setHasOlder(false); setPeer(id); }
-    atBottom.current = true;
+    if (id !== peer) setPeer(id);
+    else requestJump(id);
     setMobileOpen(true);
   };
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (updateHistory = true) => {
     if (preview) return;
     const n = ++snapshotRequest.current;
     const value = await call<Snapshot>("get_snapshot");
+    if (updateHistory) setRevision(r => r + 1);
     if (n !== snapshotRequest.current) return;
     setSnapshot(value);
     setPeer(prev => prev || value.contacts[0]?.mailboxId || "");
-    setRevision(r => r + 1);
   }, []);
-  useEffect(() => { refresh().catch(failed).finally(() => setLoading(false)); }, [refresh]);
-  useEffect(() => {
-    const onVisibility = () => setVisible(!document.hidden);
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => document.removeEventListener("visibilitychange", onVisibility);
-  }, []);
-  const poll = useCallback(async (manual = false) => {
-    if (polling.current || preview) return;
-    polling.current = true;
-    if (manual) setRefreshing(true);
-    try {
-      const count = await call<number>("poll_inbox");
-      setOffline(false);
-      if (count || manual) await refresh();
-      if (manual) setNotice(count ? `收到 ${count} 条消息` : "信箱已刷新");
-    } catch (e) {
-      setOffline(true);
-      if (manual) failed(e);
-      await refresh().catch(failed);
-    } finally { polling.current = false; setRefreshing(false); }
-  }, [refresh]);
-  useEffect(() => {
-    if (!configured || !visible) return;
-    void poll();
-    const timer = window.setInterval(() => void poll(), offline ? 10000 : 1800);
-    return () => clearInterval(timer);
-  }, [configured, visible, poll, offline]);
+  const refreshUnread = useCallback(() => refresh(false), [refresh]);
+  const { offline, refreshing, refreshInbox } = useInboxPolling(configured, visible, refresh, setNotice, failed);
+  useEffect(() => { refresh().catch(failed).finally(() => setLoading(false)); }, [refresh, failed]);
   useEffect(() => {
     if (!working.length) return;
     const timer = window.setInterval(() => setRevision(v => v + 1), 750);
     return () => clearInterval(timer);
   }, [working]);
-  useEffect(() => {
-    if (!peer || preview) return;
-    let cancelled = false;
-    call<Message[]>("history", { peer, before: null }).then(async page => {
-      if (cancelled) return;
-      setMessages(previous => {
-        const older = previous.filter(m => m.seq < (page[0]?.seq ?? 0));
-        return [...older, ...page];
-      });
-      if (page.length >= 60) setHasOlder(true);
-      const through = page.at(-1)?.seq;
-      if (visible && through && scroll.current?.clientHeight && active?.unread) {
-        await call("mark_read", { peer, through });
-        if (!cancelled) setSnapshot(s => ({ ...s, contacts: s.contacts.map(c => c.mailboxId === peer ? { ...c, unread: 0 } : c) }));
-      }
-    }).catch(failed);
-    return () => { cancelled = true; };
-  }, [peer, revision, mobileOpen, visible, active?.unread]);
-  async function older() {
-    const before = messages[0]?.seq;
-    const page = await call<Message[]>("history", { peer, before });
-    if (scroll.current?.dataset.peer !== peer) return;
-    atBottom.current = false;
-    setMessages(prev => [...page, ...prev.filter(m => m.seq >= before)]);
-    setHasOlder(page.length === 60);
-  }
-  useLayoutEffect(() => {
-    if (atBottom.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
-  }, [messages, mobileOpen]);
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(""), 3000);
@@ -153,7 +99,7 @@ function App() {
       if (modal === "verify" && active) await call("verify", { peer, code: active.code });
       if (modal === "revoke" && removal) await call("revoke", { id: removal.id });
       await refresh(); open(null);
-      if (modal === "verify") void poll(true);
+      if (modal === "verify") void refreshInbox();
     } catch (e) { failed(e); } finally { setBusy(false); }
   }
   async function retry(seq: number) {
@@ -165,13 +111,15 @@ function App() {
   async function send() {
     if (!active?.verified || !draft.trim() || queued.current) return;
     queued.current = true;
-    setError(""); atBottom.current = true;
+    setError("");
     try {
       if (preview) {
-        setMessages(prev => [...prev, { seq: prev.length + 1, mine: true, at: Math.floor(Date.now() / 1000), body: draft, state: "demo", file: null }]);
+        requestJump(peer);
+        setDemoMessages(prev => [...prev, { seq: prev.length + 1, mine: true, at: Math.floor(Date.now() / 1000), body: draft, state: "demo", file: null }]);
         setSnapshot(s => ({ ...s, contacts: [{ ...s.contacts[0], last: draft }] }));
       } else {
         const seq = await call<number>("queue_text", { peer, text: draft });
+        requestJump(peer);
         void retry(seq); void refresh().catch(failed);
       }
       setDrafts(d => d[peer] === draft ? { ...d, [peer]: "" } : d);
@@ -187,7 +135,7 @@ function App() {
     open(null); setStaging(true);
     try {
       const id = await call<string | null>("pick_file", { peers: targets, image });
-      if (id) { atBottom.current = true; await refresh(); void transfer(id); }
+      if (id) { requestJump(peer); await refresh(); void transfer(id); }
     } catch (e) { failed(e); } finally { setStaging(false); }
   }
   async function act(action: Action, file: FileView) {
@@ -251,33 +199,25 @@ function App() {
           <div className="title-lines"><strong>{active?.displayName ?? "聊天空间"}</strong><span>{preview ? "仅预览 · 不联网" : offline ? "离线 · 等待重新连接" : active?.verified ? <><ShieldCheck size={14}/>端到端加密</> : active ? "等待核验" : "每台设备都是独立身份"}</span></div>
         </div>
         <div className="topbar-actions">
-          {configured && <button className="toolbar-button" aria-label="刷新信箱" onClick={() => void poll(true)} disabled={refreshing}><RefreshCw size={17} className={refreshing ? "spin" : ""}/><span>刷新信箱</span></button>}
+          {configured && <button className="toolbar-button" aria-label="刷新信箱" onClick={() => void refreshInbox()} disabled={refreshing}><RefreshCw size={17} className={refreshing ? "spin" : ""}/><span>刷新信箱</span></button>}
           <button className="icon-button security-action" aria-label={active && !preview ? "查看安全码" : "本机设置"} onClick={() => active && !preview ? open("verify") : device()}>{active && !preview ? <ShieldCheck size={20}/> : <Settings2 size={19}/>}</button>
         </div>
       </header>
       {active && !active.verified && <div className="security-strip"><span className="security-symbol"><ShieldAlert size={18}/></span><div><strong>核对安全码后即可聊天</strong><span>请和对方当面或通话核对全部 8 组字符。</span></div><button className="secondary-button" onClick={() => open("verify")}>核验</button></div>}
-      <section className="conversation-body" ref={scroll} data-peer={peer} aria-label="聊天内容" onScroll={e => { const node=e.currentTarget; atBottom.current = node.scrollHeight - node.scrollTop - node.clientHeight < 65; }}>
-        {!active ? <div className="welcome-state">
-          <div className="welcome-art"><div className="art-ring ring-one"/><div className="art-ring ring-two"/><div className="art-orb"><MessageCircle size={33}/></div><span className="art-lock"><LockKeyhole size={17}/></span><span className="art-spark spark-one"/><span className="art-spark spark-two"/></div>
-          <span className="eyebrow">PRIVATE CHAT · 测试版</span><h1>{configured ? "设备信箱已就绪" : "一个只属于你的聊天空间"}</h1>
-          <p>{configured ? "双方添加地址卡并核对安全码后，就能发送加密消息、图片和文件。" : "连接自己的中继，和朋友交换设备地址卡。聊天记录只存本机，不需要手机号或邮箱。"}</p>
-          <div className="welcome-actions"><button className="primary-button" onClick={add}>{configured ? <UserPlus size={17}/> : <Server size={17}/>}{configured ? "添加联系人" : "连接自建服务器"}</button></div>
-          <div className="feature-row"><div><span className="feature-icon feature-green"><ShieldCheck size={18}/></span><span><strong>端到端加密</strong><small>核验双方设备</small></span></div><div><span className="feature-icon feature-blue"><FileLock2 size={18}/></span><span><strong>断点续传</strong><small>单文件 10 GiB</small></span></div><div><span className="feature-icon feature-lilac"><UsersRound size={18}/></span><span><strong>指定收件人</strong><small>支持多选</small></span></div></div>
-          <div className="development-note"><ShieldAlert size={15}/>测试版尚未经过独立安全审计，请勿传输高敏感资料。</div>
-        </div> : messages.length === 0 ? <div className="conversation-empty"><div className="large-avatar avatar-0">{first(active.displayName)}</div><h1>{active.displayName}</h1><p>{active.verified ? "设备身份已核验，发一条消息吧。" : "双方都需要添加对方的地址卡并核验。"}</p><button className="text-button" onClick={() => open("verify")}><KeyRound size={16}/>查看安全码</button></div> : <div className="message-stack">
-          {hasOlder && <button className="older" onClick={() => older().catch(failed)}>查看更早的消息</button>}
-          {messages.map((m, i) => <div className="message-group" key={m.seq}>
-            {(!i || day(m.at) !== day(messages[i-1].at)) && <div className="conversation-meta"><span className="date-pill">{day(m.at)}</span>{preview && "演示对话，不会发送或保存"}</div>}
-            <div className={`message-row ${m.mine ? "mine" : "theirs"}`}>
-              {!m.mine && <span className="avatar avatar-0 message-avatar">{first(active.displayName)}</span>}
-              <div className={`bubble-wrap ${m.mine ? "own-bubble-wrap" : ""}`}>
-                <div className="message-bubble">{m.file ? <AttachmentCard message={m} act={act} working={working.includes(m.file.id)}/> : m.body}</div>
-                <div className="message-time">{clock(m.at)}{m.mine && !m.file && (preview ? " · 演示" : m.state === "sent" ? <span title="中继已接收，尚无已读回执"><Check size={14}/>已发送</span> : m.state === "expired" ? "未送达 · 已过期" : sending.includes(m.seq) ? "发送中" : <button onClick={() => void retry(m.seq)}>未发送 · 重试</button>)}</div>
-              </div>
-            </div>
-          </div>)}
-        </div>}
-      </section>
+      {active ? <Conversation key={peer} active={active} revision={revision}
+        foreground={foreground && !modal} jump={jumps[peer] ?? 0} demoMessages={demoMessages}
+        working={working} sending={sending} act={act} retry={retry} verify={() => open("verify")}
+        refreshUnread={refreshUnread} failed={failed}/> :
+        <section className="conversation-body" aria-label="聊天内容">
+          <div className="welcome-state">
+            <div className="welcome-art"><div className="art-ring ring-one"/><div className="art-ring ring-two"/><div className="art-orb"><MessageCircle size={33}/></div><span className="art-lock"><LockKeyhole size={17}/></span><span className="art-spark spark-one"/><span className="art-spark spark-two"/></div>
+            <span className="eyebrow">PRIVATE CHAT · 测试版</span><h1>{configured ? "设备信箱已就绪" : "一个只属于你的聊天空间"}</h1>
+            <p>{configured ? "双方添加地址卡并核对安全码后，就能发送加密消息、图片和文件。" : "连接自己的中继，和朋友交换设备地址卡。聊天记录只存本机，不需要手机号或邮箱。"}</p>
+            <div className="welcome-actions"><button className="primary-button" onClick={add}>{configured ? <UserPlus size={17}/> : <Server size={17}/>}{configured ? "添加联系人" : "连接自建服务器"}</button></div>
+            <div className="feature-row"><div><span className="feature-icon feature-green"><ShieldCheck size={18}/></span><span><strong>端到端加密</strong><small>核验双方设备</small></span></div><div><span className="feature-icon feature-blue"><FileLock2 size={18}/></span><span><strong>断点续传</strong><small>单文件 10 GiB</small></span></div><div><span className="feature-icon feature-lilac"><UsersRound size={18}/></span><span><strong>指定收件人</strong><small>支持多选</small></span></div></div>
+            <div className="development-note"><ShieldAlert size={15}/>测试版尚未经过独立安全审计，请勿传输高敏感资料。</div>
+          </div>
+        </section>}
       {active && <footer className="composer-area">
         <div className="composer">
           <div className="composer-tools">

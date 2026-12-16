@@ -43,7 +43,7 @@ The relay uses SQLite for mailbox metadata/ciphertext queues and disk for encryp
 
 ## Message receive and expiry
 
-1. A visible app polls the mailbox roughly every two seconds. A local sequence cursor and each returned opaque packet are committed transactionally before the cursor advances.
+1. A visible app polls the mailbox frequently after receiving messages and gradually backs off to a 12-second interval while idle. Returning to the app or regaining connectivity triggers an immediate poll. A local sequence cursor and each returned opaque packet are committed transactionally before the cursor advances.
 2. Envelopes from a known, manually verified public key are authenticated/decrypted. Message UUIDs are unique per sender to discard relay redelivery. Unknown contacts remain as encrypted local pending packets until verification or the relay's seven-day expiry.
 3. The plaintext conversation row (or encrypted pending packet) is durably committed in SQLite before the local client calls relay ACK. A failed ACK is retried; an already accepted duplicate is idempotently ignored. No ACK means the relay retains the packet until seven days.
 4. Outgoing text has a bounded local queue. A timeout may be retried using the same message UUID; the receiver de-duplicates it. The client never tries to relay an outgoing item after its seven-day deadline. Local history is not automatically synchronized or deleted.

@@ -1,6 +1,6 @@
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use private_chat_core::{
-    client::{Client, Error, Message, Snapshot},
+    client::{Client, Error, HistoryPage, Snapshot},
     RelayError,
 };
 use std::{fs::File, sync::Arc};
@@ -70,8 +70,13 @@ async fn poll_inbox(runtime: Runtime<'_>) -> Reply<usize> {
     runtime.poll().await.map_err(explain)
 }
 #[tauri::command]
-async fn history(runtime: Runtime<'_>, peer: String, before: Option<i64>) -> Reply<Vec<Message>> {
-    runtime.history(&peer, before).map_err(explain)
+async fn history(
+    runtime: Runtime<'_>,
+    peer: String,
+    before: Option<i64>,
+    from: Option<i64>,
+) -> Reply<HistoryPage> {
+    runtime.history_page(&peer, before, from).map_err(explain)
 }
 #[tauri::command]
 async fn mark_read(runtime: Runtime<'_>, peer: String, through: i64) -> Reply<()> {

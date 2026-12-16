@@ -7,7 +7,7 @@ use crate::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine as _};
 pub use files::{FileView, SavedFile};
-pub use messages::Message;
+pub use messages::{HistoryPage, Message};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::{

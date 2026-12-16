@@ -10,6 +10,13 @@ pub struct Message {
     pub state: String,
     pub file: Option<FileView>,
 }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryPage {
+    pub messages: Vec<Message>,
+    pub has_older: bool,
+}
+
 #[derive(Serialize, Deserialize)]
 pub(super) struct Envelope {
     pub(super) mid: Uuid,
@@ -33,11 +40,40 @@ fn good_text(text: &str) -> bool {
 
 impl Client {
     pub fn history(&self, peer: &str, before: Option<i64>) -> Result<Vec<Message>> {
+        Ok(self.history_page(peer, before, None)?.messages)
+    }
+
+    pub fn history_page(
+        &self,
+        peer: &str,
+        before: Option<i64>,
+        from: Option<i64>,
+    ) -> Result<HistoryPage> {
+        const PAGE_SIZE: usize = 60;
         let db = self.db()?;
-        let mut stmt=db.prepare("SELECT seq,mine,body,at,state,file,expires FROM messages WHERE peer=? AND seq<? ORDER BY seq DESC LIMIT 60")?;
-        let mut rows = stmt.query(params![peer, before.unwrap_or(i64::MAX)])?;
+        // A refresh includes the loaded range and every newer row, even after a large batch.
+        let limit = if from.is_some() {
+            -1
+        } else {
+            (PAGE_SIZE + 1) as i64
+        };
+        let mut stmt = db.prepare(
+            "SELECT seq,mine,body,at,state,file,expires FROM messages
+            WHERE peer=? AND seq<? AND seq>=? ORDER BY seq DESC LIMIT ?",
+        )?;
+        let mut rows = stmt.query(params![
+            peer,
+            before.unwrap_or(i64::MAX),
+            from.unwrap_or(i64::MIN),
+            limit,
+        ])?;
         let mut messages = Vec::new();
+        let mut has_older = false;
         while let Some(row) = rows.next()? {
+            if from.is_none() && messages.len() == PAGE_SIZE {
+                has_older = true;
+                break;
+            }
             let id: Option<String> = row.get(5)?;
             messages.push(Message {
                 seq: row.get(0)?,
@@ -55,9 +91,20 @@ impl Client {
                 file: id.map(|id| self.file_view(&db, id)).transpose()?,
             });
         }
+        if let Some(from) = from {
+            has_older = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM messages WHERE peer=? AND seq<?)",
+                params![peer, from.min(before.unwrap_or(i64::MAX))],
+                |row| row.get(0),
+            )?;
+        }
         messages.reverse();
-        Ok(messages)
+        Ok(HistoryPage {
+            messages,
+            has_older,
+        })
     }
+
     pub fn mark_read(&self, peer: &str, through: i64) -> Result<()> {
         self.db()?.execute(
             "UPDATE messages SET unread=0 WHERE peer=? AND seq<=? AND unread=1",

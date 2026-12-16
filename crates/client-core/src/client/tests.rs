@@ -51,6 +51,60 @@ async fn pending(client: &Client) -> Vec<crate::RelayMessage> {
         .unwrap()
         .messages
 }
+#[test]
+fn history_pages_report_exact_boundary_and_refresh_without_gaps() {
+    let dir = TempDir::new().unwrap();
+    let client = Client::open(dir.path()).unwrap();
+    client.db().unwrap().execute(
+        "INSERT INTO contacts(peer,label,public) VALUES('peer','Peer',X'00'),('other','Other',X'00')",
+        [],
+    )
+    .unwrap();
+    let insert = |start: usize, end: usize| {
+        let db = client.db().unwrap();
+        for number in start..=end {
+            for peer in ["peer", "other"] {
+                db.execute(
+                    "INSERT INTO messages(peer,mid,mine,body,at,state,unread,expires)
+                    VALUES(?,?,0,?,0,'received',1,0)",
+                    params![peer, number.to_string(), number.to_string()],
+                )
+                .unwrap();
+            }
+        }
+    };
+    let bodies = |page: &HistoryPage| {
+        page.messages
+            .iter()
+            .map(|message| message.body.parse::<usize>().unwrap())
+            .collect::<Vec<_>>()
+    };
+
+    insert(1, 60);
+    let initial = client.history_page("peer", None, None).unwrap();
+    assert_eq!(bodies(&initial), (1..=60).collect::<Vec<_>>());
+    assert!(!initial.has_older);
+
+    insert(61, 120);
+    let latest = client.history_page("peer", None, None).unwrap();
+    assert_eq!(bodies(&latest), (61..=120).collect::<Vec<_>>());
+    assert!(latest.has_older);
+
+    let first_loaded = latest.messages[0].seq;
+    let older = client
+        .history_page("peer", Some(first_loaded), None)
+        .unwrap();
+    assert_eq!(bodies(&older), (1..=60).collect::<Vec<_>>());
+    assert!(!older.has_older);
+
+    insert(121, 181);
+    let refreshed = client
+        .history_page("peer", None, Some(first_loaded))
+        .unwrap();
+    assert_eq!(bodies(&refreshed), (61..=181).collect::<Vec<_>>());
+    assert!(refreshed.has_older);
+}
+
 #[tokio::test]
 async fn pinned_device_outbox_ack_and_replay_survive_restart() {
     let (dir, a, b, _) = devices().await;
