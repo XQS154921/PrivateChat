@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { ArrowLeft, Check, Clipboard, FileLock2, KeyRound, LockKeyhole, MessageCircle, MessageSquareMore, RefreshCw, Server, Settings2, ShieldAlert, ShieldCheck, UserPlus, X } from "lucide-react";
+import { ArrowLeft, Check, Clipboard, KeyRound, LockKeyhole, MessageCircle, MessageSquareMore, RefreshCw, Server, Settings2, ShieldAlert, ShieldCheck, UserPlus, X } from "lucide-react";
 import type { Action } from "./AttachmentCard";
+import { AttachmentDialog, type AttachmentMode } from "./AttachmentDialog";
 import { Conversation } from "./Conversation";
 import { InboxSidebar, type InboxView } from "./InboxSidebar";
 import { MessageComposer } from "./MessageComposer";
@@ -10,7 +11,7 @@ import { avatarTone, initial as first } from "./avatar";
 import { demoSnapshot, demoThreads } from "./demo";
 import "./styles.css";
 
-const titles = { connect: "连接自建服务器", contact: "添加联系人", device: "本机设备", verify: "核验设备身份", file: "指定收件人", revoke: "撤销文件", image: "查看图片" };
+const titles = { connect: "连接自建服务器", contact: "添加联系人", device: "本机设备", verify: "核验设备身份", revoke: "撤销文件", image: "查看图片" };
 type Modal = keyof typeof titles;
 
 function App() {
@@ -30,11 +31,9 @@ function App() {
   const [jumps, setJumps] = useState<Record<string, number>>({});
   const [sending, setSending] = useState<number[]>([]);
   const [working, setWorking] = useState<string[]>([]);
-  const [targets, setTargets] = useState<string[]>([]);
-  const [image, setImage] = useState(false);
+  const [attachmentMode, setAttachmentMode] = useState<AttachmentMode | null>(null);
   const [picture, setPicture] = useState("");
   const [removal, setRemoval] = useState<FileView | null>(null);
-  const [staging, setStaging] = useState(false);
   const [revision, setRevision] = useState(0);
   const { visible, foreground } = useAppPresence();
   const dialogRef = useRef<HTMLElement>(null);
@@ -147,12 +146,10 @@ function App() {
     catch (e) { failed(e); }
     finally { setWorking(prev => prev.filter(item => item !== id)); await refresh().catch(failed); }
   }
-  async function pick() {
-    open(null); setStaging(true);
-    try {
-      const id = await call<string | null>("pick_file", { peers: targets, image });
-      if (id) { requestJump(peer); await refresh(); void transfer(id); }
-    } catch (e) { failed(e); } finally { setStaging(false); }
+  function queueAttachment(id: string) {
+    requestJump(peer);
+    void refresh().catch(failed);
+    void transfer(id);
   }
   async function act(action: Action, file: FileView) {
     if (preview) { setNotice("演示附件不会下载或上传"); return; }
@@ -165,7 +162,6 @@ function App() {
       if (action === "export_file" && await call<boolean>(action, { id: file.id })) setNotice("已另存到所选位置");
     } catch (e) { failed(e); }
   }
-  const attachment = (isImage: boolean) => { setImage(isImage); setTargets([peer]); open("file"); };
   const device = () => open(configured || preview ? "device" : "connect");
   const add = () => open(configured || preview ? "contact" : "connect");
   const copy = async () => {
@@ -216,7 +212,7 @@ function App() {
         <button className="secondary-button" onClick={() => open("verify")}>核验</button>
       </div>}
       {active ? <Conversation key={peer} active={active} revision={revision}
-        localName={snapshot.displayName ?? "我"} foreground={foreground && !modal}
+        localName={snapshot.displayName ?? "我"} foreground={foreground && !modal && !attachmentMode}
         jump={jumps[peer] ?? 0} demoMessages={demoMessages[peer] ?? []}
         working={working} sending={sending} act={act} retry={retry} verify={() => open("verify")}
         refreshUnread={refreshUnread} failed={failed}/> :
@@ -232,13 +228,15 @@ function App() {
             <small>测试版尚未经过独立安全审计，请勿传输高敏感资料。</small>
           </div>
         </section>}
-      {active && <MessageComposer draft={draft} verified={active.verified} staging={staging}
+      {active && <MessageComposer draft={draft} verified={active.verified}
         onChange={value => setDrafts(current => ({ ...current, [peer]: value }))}
-        onSend={() => void send()} onAttach={attachment}/>}
+        onSend={() => void send()} onAttach={image => setAttachmentMode(image ? "image" : "file")}/>}
     </main>
+    {attachmentMode && <AttachmentDialog mode={attachmentMode} peer={peer} contacts={snapshot.contacts}
+      onClose={() => setAttachmentMode(null)} onEnqueued={queueAttachment}/>}
     {modal && <div className="modal-backdrop" role="presentation" onMouseDown={e => {if(e.target===e.currentTarget)open(null)}}>
       <section ref={dialogRef} className="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
-        <div className="dialog-head"><div className="dialog-icon">{modal === "connect" ? <Server size={19}/> : modal === "file" ? <FileLock2 size={19}/> : <KeyRound size={19}/>}</div><div><h2 id="dialog-title">{titles[modal]}</h2><p>{modal === "connect" ? "创建仅属于此设备的独立身份" : modal === "contact" ? "与对方交换设备地址卡" : modal === "verify" ? "请逐字核对，差一个字符都不要接受" : "数据只在本机和你指定的设备间传递"}</p></div><button className="icon-button dialog-close" aria-label="关闭" onClick={() => open(null)}><X size={18}/></button></div>
+        <div className="dialog-head"><div className="dialog-icon">{modal === "connect" ? <Server size={19}/> : <KeyRound size={19}/>}</div><div><h2 id="dialog-title">{titles[modal]}</h2><p>{modal === "connect" ? "创建仅属于此设备的独立身份" : modal === "contact" ? "与对方交换设备地址卡" : modal === "verify" ? "请逐字核对，差一个字符都不要接受" : "数据只在本机和你指定的设备间传递"}</p></div><button className="icon-button dialog-close" aria-label="关闭" onClick={() => open(null)}><X size={18}/></button></div>
         {(modal === "connect" || modal === "contact") && <form className="dialog-form" onSubmit={submit} key={modal}>
           {modal === "connect" ? <>
             <label>中继 HTTPS 地址<input name="relayUrl" type="url" required defaultValue="https://" placeholder="https://chat.example.com" autoComplete="url"/></label>
@@ -250,7 +248,6 @@ function App() {
           {invite && <div className="generated-code"><span>仅包含公开设备身份，不含私钥或信箱令牌</span><code>{invite}</code><button type="button" className="secondary-button" onClick={() => void copy()}>复制地址卡</button></div>}
         </form>}
         {modal === "verify" && active && <form className="dialog-form" onSubmit={submit}><div className="verify-device"><strong>{active.displayName}</strong><span>{active.verified ? "本机已确认此设备" : "未核验，不要向对方发送内容"}</span></div><div className="safety-code" aria-label="需要人工核对的安全码">{active.code.split(" ").map((chunk,i)=><span key={i}>{chunk}</span>)}</div><p className="field-help">安全码由双方的公开设备密钥与中继地址生成。请双方独立查看，再通过另一个可信渠道核对。</p>{active.verified ? <div className="inline-caution"><ShieldCheck size={15}/>已核验。若设备密钥变化，请重新核对；密钥轮换暂不支持。</div> : <label><span className="checkbox-row"><input type="checkbox" required/>我已与对方逐字核对全部安全码，并确认完全一致</span></label>}{error && <p className="form-error">{error}</p>}<div className="dialog-actions"><button type="button" className="secondary-button" onClick={() => {void navigator.clipboard?.writeText(active.code).then(()=>setNotice("安全码已复制"),()=>setNotice("复制失败，请手动选择"))}}><Clipboard size={15}/>复制安全码</button><button className="primary-button" disabled={busy || active.verified}>{busy ? "正在核验…" : active.verified ? "已核验" : "确认并允许加密通信"}</button></div></form>}
-        {modal === "file" && <div className="dialog-form"><p className="field-help">上传一份加密副本，仅发送给你勾选的设备。收件人各自接收；全部完成后中继副本删除。</p><div className="recipient-list">{snapshot.contacts.filter(c=>c.verified).map(c=><label className="recipient-row" key={c.mailboxId}><input type="checkbox" checked={targets.includes(c.mailboxId)} onChange={e=>setTargets(t=>e.target.checked?[...t,c.mailboxId]:t.filter(id=>id!==c.mailboxId))}/><span className={`avatar ${avatarTone(c.mailboxId)}`} aria-hidden="true">{first(c.displayName)}</span><span><strong>{c.displayName}</strong><small>已核验的设备</small></span></label>)}</div>{snapshot.contacts.filter(c=>!c.verified).length>0 && <p className="field-help">未核验联系人无法接收附件，请先完成安全码核验。</p>}<div className="inline-caution"><FileLock2 size={15}/>每个文件最多 10 GiB；只有密文上传到中继。</div><div className="dialog-actions"><button className="secondary-button" onClick={() => open(null)}>取消</button><button className="primary-button" disabled={!targets.length || staging} onClick={() => void pick()}>{staging ? "加密中…" : image ? "选择图片" : "选择文件并加密"}</button></div></div>}
         {modal === "revoke" && removal && <form className="dialog-form" onSubmit={submit}><div className="inline-caution"><ShieldAlert size={18}/>撤销后，所有尚未完成的收件人都将无法再下载服务器上的密文。已经保存到收件人设备的副本无法远程删除。</div>{error && <p className="form-error">{error}</p>}<div className="dialog-actions"><button type="button" className="secondary-button" onClick={() => open(null)}>保留文件</button><button className="danger-button" disabled={busy}>{busy ? "撤销中…" : "立即撤销并删除中继副本"}</button></div></form>}
         {modal === "device" && <div className="dialog-form device-details"><div className="device-identity"><span className="profile-avatar large-profile">{first(snapshot.displayName ?? "设")}</span><span><strong>{snapshot.displayName ?? "本机设备"}</strong><small>{configured ? "本机唯一身份 · 不做云同步" : "未连接中继"}</small></span></div><div className="detail-row"><span>中继地址</span><code>{snapshot.relayUrl ?? "尚未设置"}</code></div><div className="detail-row"><span>设备邮箱 ID</span><code>{snapshot.mailboxId ?? "尚未创建"}</code></div><div className="device-local-note"><LockKeyhole size={16}/><span>记录和凭证仅存应用私有目录 SQLite，按要求不另行加密。请保护系统账户；卸载或丢失设备会导致密钥和聊天记录无法恢复。</span></div>{error && <p className="form-error">{error}</p>}<div className="dialog-actions"><button className="secondary-button" onClick={() => open(null)}>关闭</button><button className="primary-button" onClick={add}><UserPlus size={15}/>添加联系人</button></div></div>}
         {modal === "image" && <div className="image-viewer"><img src={picture} alt="已完成身份认证的本地图片"/></div>}

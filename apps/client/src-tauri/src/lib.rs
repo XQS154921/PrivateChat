@@ -3,8 +3,17 @@ use private_chat_core::{
     client::{Client, Error, HistoryPage, Snapshot},
     RelayError,
 };
-use std::{fs::File, sync::Arc};
-use tauri::{AppHandle, Manager, State};
+use serde::Serialize;
+use std::{
+    collections::HashSet,
+    fs::File,
+    io::Read,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
+use tauri::{AppHandle, Manager, Resource, ResourceId, State, Webview};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_fs::{FilePath, FsExt, OpenOptions};
 
@@ -127,54 +136,132 @@ fn picked_name(path: &FilePath, image: bool) -> String {
         name
     }
 }
-#[tauri::command]
-async fn pick_file(
-    app: AppHandle,
-    runtime: Runtime<'_>,
-    peers: Vec<String>,
+#[derive(Serialize)]
+struct AttachmentSelection {
+    id: ResourceId,
+    name: String,
+}
+
+struct PickedAttachment {
+    path: FilePath,
+    name: String,
     image: bool,
-) -> Reply<Option<String>> {
-    let client = runtime.inner().clone();
-    tokio::task::spawn_blocking(move || {
+    staging: AtomicBool,
+}
+
+impl Resource for PickedAttachment {}
+
+#[tauri::command]
+async fn choose_attachments(
+    app: AppHandle,
+    webview: Webview,
+    image: bool,
+    selected: Vec<ResourceId>,
+) -> Reply<Vec<AttachmentSelection>> {
+    let paths = tokio::task::spawn_blocking(move || {
         let mut dialog = app.dialog().file();
         if image {
             dialog = dialog.add_filter("图片", &["jpg", "jpeg", "png", "webp", "gif"]);
         }
-        let Some(path) = dialog.blocking_pick_file() else {
-            return Ok(None);
-        };
-        let mut name = picked_name(&path, image);
-        let mut options = OpenOptions::new();
-        options.read(true);
-        let mut file = app
-            .fs()
-            .open(path, options)
-            .map_err(|_| "无法打开所选文件，请选择本机文件")?;
-        let size = file.metadata().map_err(|_| "无法读取文件信息")?.len();
-        if image {
-            use std::io::Read;
-            let mut header = [0; 12];
-            file.read_exact(&mut header).map_err(|_| "无法识别图片")?;
-            let format = image_format(&header).ok_or("请选择 JPEG、PNG、WebP 或 GIF 图片")?;
-            let stem = std::path::Path::new(&name)
-                .file_stem()
-                .and_then(|n| n.to_str())
-                .filter(|n| !n.is_empty())
-                .unwrap_or("图片");
-            name = format!("{stem}.{format}");
-            let input = std::io::Cursor::new(header.to_vec()).chain(file);
-            return client
-                .stage(&peers, input, size, name, true)
-                .map(Some)
-                .map_err(explain);
-        }
-        client
-            .stage(&peers, file, size, name, false)
-            .map(Some)
-            .map_err(explain)
+        dialog.blocking_pick_files().unwrap_or_default()
     })
     .await
-    .map_err(|_| "文件准备中断")?
+    .map_err(|_| "文件选择中断")?;
+
+    let mut resources = webview.resources_table();
+    let mut known: HashSet<_> = selected
+        .into_iter()
+        .filter_map(|id| resources.get::<PickedAttachment>(id).ok())
+        .map(|file| file.path.to_string())
+        .collect();
+    Ok(paths
+        .into_iter()
+        .filter(|path| known.insert(path.to_string()))
+        .map(|path| {
+            let name = picked_name(&path, image);
+            let id = resources.add(PickedAttachment {
+                path,
+                name: name.clone(),
+                image,
+                staging: AtomicBool::new(false),
+            });
+            AttachmentSelection { id, name }
+        })
+        .collect())
+}
+
+#[tauri::command]
+fn discard_attachments(webview: Webview, ids: Vec<ResourceId>) {
+    let mut resources = webview.resources_table();
+    for id in ids {
+        let _ = resources.take::<PickedAttachment>(id);
+    }
+}
+
+#[tauri::command]
+async fn stage_attachment(
+    app: AppHandle,
+    webview: Webview,
+    runtime: Runtime<'_>,
+    id: ResourceId,
+    peers: Vec<String>,
+) -> Reply<String> {
+    let selected = webview
+        .resources_table()
+        .get::<PickedAttachment>(id)
+        .map_err(|_| "请重新选择附件")?;
+    if selected.staging.swap(true, Ordering::AcqRel) {
+        return Err("此附件正在加密".into());
+    }
+
+    // Only the native picker creates these resources. No file path comes from the webview.
+    let client = runtime.inner().clone();
+    let picked = selected.clone();
+    let result =
+        tokio::task::spawn_blocking(move || prepare_attachment(&app, &client, &picked, &peers))
+            .await
+            .unwrap_or_else(|_| Err("文件准备中断".into()));
+    if result.is_ok() {
+        let _ = webview.resources_table().take::<PickedAttachment>(id);
+    } else {
+        selected.staging.store(false, Ordering::Release);
+    }
+    result
+}
+
+fn prepare_attachment(
+    app: &AppHandle,
+    client: &Client,
+    selected: &PickedAttachment,
+    peers: &[String],
+) -> Reply<String> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    let mut file = app
+        .fs()
+        .open(selected.path.clone(), options)
+        .map_err(|_| "无法打开所选文件，请重新选择")?;
+    let size = file.metadata().map_err(|_| "无法读取文件信息")?.len();
+
+    if !selected.image {
+        return client
+            .stage(peers, file, size, selected.name.clone(), false)
+            .map_err(explain);
+    }
+
+    let mut header = [0; 12];
+    file.read_exact(&mut header).map_err(|_| "无法识别图片")?;
+    let format = image_format(&header).ok_or("请选择 JPEG、PNG、WebP 或 GIF 图片")?;
+    let stem = std::path::Path::new(&selected.name)
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("图片");
+    let name = format!("{stem}.{format}");
+    let input = std::io::Cursor::new(header).chain(file);
+    client
+        .stage(peers, input, size, name, true)
+        .map_err(explain)
 }
 #[tauri::command]
 async fn export_file(app: AppHandle, runtime: Runtime<'_>, id: String) -> Reply<bool> {
@@ -256,7 +343,9 @@ pub fn run() {
             mark_read,
             queue_text,
             send_text,
-            pick_file,
+            choose_attachments,
+            discard_attachments,
+            stage_attachment,
             transfer,
             pause,
             revoke,

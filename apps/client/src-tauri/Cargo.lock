@@ -2513,6 +2513,7 @@ dependencies = [
  "base64 0.22.1",
  "percent-encoding",
  "private-chat-core",
+ "serde",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
