@@ -8,6 +8,7 @@ type HistoryPage = { messages: Message[]; hasOlder: boolean };
 type Props = {
   active: Contact;
   localName: string;
+  avatar: string;
   revision: number;
   foreground: boolean;
   jump: number;
@@ -26,7 +27,7 @@ const atBottom = (node: HTMLElement) =>
   node.clientHeight > 0 && node.scrollHeight - node.scrollTop - node.clientHeight <= 2;
 
 export function Conversation({
-  active, localName, revision, foreground, jump, demoMessages, working, sending, act, retry,
+  active, localName, avatar, revision, foreground, jump, demoMessages, working, sending, act, retry,
   verify, refreshUnread, failed,
 }: Props) {
   const peer = active.mailboxId;
@@ -147,7 +148,7 @@ export function Conversation({
           </div>}
           <div className={`message-row ${message.mine ? "mine" : "theirs"}`}>
             <span className={`avatar message-avatar ${message.mine ? "avatar-self" : avatarTone(peer)}`}
-              aria-hidden="true">{initial(message.mine ? localName : active.displayName)}</span>
+              aria-hidden="true">{message.mine && avatar ? <img src={avatar} alt=""/> : initial(message.mine ? localName : active.displayName)}</span>
             <div className={`bubble-wrap ${message.mine ? "own-bubble-wrap" : ""}`}>
               <div className="message-bubble">
                 {message.file ? <AttachmentCard message={message} act={act} working={working.includes(message.file.id)}/> : message.body}

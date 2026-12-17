@@ -1,0 +1,44 @@
+.plugin-center {
+  width: min(460px, calc(100% - 24px));
+  padding: 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.plugin-center::backdrop { background: #14264066; backdrop-filter: blur(3px); }
+.plugin-center .dialog-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  align-items: center;
+  padding: 10px 18px;
+  background: var(--surface);
+}
+.plugin-center .dialog-close { margin: 0 -6px 0 auto; }
+.plugin-center .dialog-icon { color: var(--accent); background: var(--accent-soft); }
+.plugin-center .dialog-head h2 { margin: 0; font-size: 1.06rem; color: var(--ink); }
+.plugin-content { display: grid; gap: 15px; padding: 16px 20px 22px; }
+.plugin-content h3 { margin: 0; font-size: .96rem; }
+.plugin-content p, .plugin-summary > span, .plugin-meta { margin: 0; color: var(--muted); font-size: .83rem; line-height: 1.55; }
+.plugin-content p[role="alert"] { color: var(--danger); }
+.plugin-section { min-width: 0; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.plugin-section:last-child { padding-bottom: 0; border: 0; }
+.plugin-section p { margin: 4px 0 8px; }
+.plugin-summary, .plugin-options, .plugin-meta { display: flex; align-items: center; gap: 8px; }
+.plugin-options, .plugin-meta { flex-wrap: wrap; }
+.plugin-summary { justify-content: space-between; }
+.plugin-summary .secondary-button { flex: none; }
+.plugin-meta > span { margin-right: auto; }
+.plugin-content button { min-height: 44px; }
+.plugin-content .text-button { background: transparent; }
+.plugin-content .text-button:hover { background: var(--accent-soft); }
+.plugin-options button { max-width: 100%; }
+.plugin-switch, .plugin-remove { display: flex; flex: none; align-items: center; gap: 5px; padding: 0; border: 0; background: transparent; }
+.plugin-switch { justify-content: center; width: 48px; }
+.plugin-switch span { display: flex; width: 42px; padding: 3px; border-radius: 20px; background: #758398; }
+.plugin-switch span::before { content: ""; width: 18px; height: 18px; border-radius: 50%; background: var(--on-accent); }
+.plugin-switch[aria-checked="true"] span { justify-content: flex-end; background: var(--accent); }
+.plugin-remove { color: var(--danger); padding-inline: 6px; }
+.plugin-content textarea {
+  width: 100%; min-width: 0; padding: 10px; resize: vertical; border: 1px solid var(--line);
+  border-radius: 10px; background: var(--canvas); color: var(--ink); font: .9rem/1.5 monospace;
+}

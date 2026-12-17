@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { FileLock2, Image, Plus, Send, X } from "lucide-react";
 import { avatarTone, initial } from "./avatar";
 import { call, friendly, type Contact } from "./api";
@@ -6,7 +6,9 @@ import { call, friendly, type Contact } from "./api";
 export type AttachmentMode = "image" | "file";
 
 type Selection = { id: number; name: string; error?: string };
+export type AttachmentDialogHandle = { close: () => void };
 type Props = {
+  ref: Ref<AttachmentDialogHandle>;
   mode: AttachmentMode;
   peer: string;
   contacts: Contact[];
@@ -14,7 +16,7 @@ type Props = {
   onEnqueued: (id: string) => void;
 };
 
-export function AttachmentDialog({ mode, peer, contacts, onClose, onEnqueued }: Props) {
+export function AttachmentDialog({ ref, mode, peer, contacts, onClose, onEnqueued }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const operation = useRef(false);
   const [phase, setPhase] = useState<"choosing" | "staging" | null>(null);
@@ -42,6 +44,8 @@ export function AttachmentDialog({ mode, peer, contacts, onClose, onEnqueued }: 
     discard(files.map(file => file.id));
     onClose();
   }
+
+  useImperativeHandle(ref, () => ({ close }));
 
   async function choose() {
     if (operation.current) return;

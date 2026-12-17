@@ -1,7 +1,9 @@
-import { useRef } from "react";
-import { ImagePlus, Paperclip, Send } from "lucide-react";
+import type { RefObject } from "react";
+import { ImagePlus, Paperclip, Puzzle, Send } from "lucide-react";
 
 type Props = {
+  ref: RefObject<HTMLTextAreaElement | null>;
+  onTools: () => void;
   draft: string;
   verified: boolean;
   onChange: (value: string) => void;
@@ -9,9 +11,7 @@ type Props = {
   onAttach: (image: boolean) => void;
 };
 
-export function MessageComposer({ draft, verified, onChange, onSend, onAttach }: Props) {
-  const input = useRef<HTMLTextAreaElement>(null);
-
+export function MessageComposer({ ref: input, draft, verified, onChange, onSend, onAttach, onTools }: Props) {
   return <footer className="composer-area">
     <form className="composer" onSubmit={event => {
       event.preventDefault();
@@ -34,6 +34,8 @@ export function MessageComposer({ draft, verified, onChange, onSend, onAttach }:
           disabled={!verified} onClick={() => onAttach(false)}><Paperclip size={19} aria-hidden="true"/></button>
         <button type="button" className="icon-button" aria-label="发送图片" title="发送图片"
           disabled={!verified} onClick={() => onAttach(true)}><ImagePlus size={19} aria-hidden="true"/></button>
+        <button type="button" className="icon-button" aria-label="聊天工具" title="聊天工具"
+          disabled={!verified} onClick={onTools}><Puzzle size={19} aria-hidden="true"/></button>
       </div>
       <span className="composer-shortcuts">Enter 发送 <span>·</span> Shift + Enter 换行</span>
       <button className="primary-button send-button" aria-label="发送消息" disabled={!verified || !draft.trim()}

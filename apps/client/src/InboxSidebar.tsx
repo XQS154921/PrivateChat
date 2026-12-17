@@ -1,4 +1,4 @@
-import { ContactRound, MessageSquareMore, Plus, Search, Server, Settings2, UserPlus, UsersRound, X } from "lucide-react";
+import { ContactRound, MessageSquareMore, Plus, Puzzle, Search, Server, Settings2, UserPlus, UsersRound, X } from "lucide-react";
 import { avatarTone, initial } from "./avatar";
 import { clock, day, preview, type Snapshot } from "./api";
 
@@ -13,13 +13,16 @@ type Props = {
   onSelectView: (view: InboxView) => void;
   onSearch: (value: string) => void;
   onOpenChat: (peer: string) => void;
+  avatar: string;
   onDevice: () => void;
+  onServer: () => void;
+  onPlugins: () => void;
   onAdd: () => void;
   onRequest: (peer: string, accept: boolean) => void;
 };
 
 export function InboxSidebar({
-  snapshot, peer, view, query, offline, onSelectView, onSearch, onOpenChat, onDevice, onAdd, onRequest,
+  snapshot, peer, view, query, offline, onSelectView, onSearch, onOpenChat, avatar, onDevice, onServer, onPlugins, onAdd, onRequest,
 }: Props) {
   const isContacts = view === "contacts";
   const title = isContacts ? "联系人" : "消息";
@@ -42,9 +45,12 @@ export function InboxSidebar({
         title="联系人" onClick={() => onSelectView("contacts")}>
         <ContactRound size={22} aria-hidden="true"/><span>联系人</span>
       </button>
+      <button type="button" className="rail-button" aria-label="插件管理" title="插件管理" onClick={onPlugins}>
+        <Puzzle size={22} aria-hidden="true"/><span>插件</span>
+      </button>
       <button type="button" className="rail-button rail-device" aria-label="设备设置"
         title="设备设置" onClick={onDevice}>
-        {snapshot.displayName ? <span className="rail-initial" aria-hidden="true">{initial(deviceLabel)}</span> :
+        {avatar || snapshot.displayName ? <span className="rail-initial" aria-hidden="true">{avatar ? <img src={avatar} alt=""/> : initial(deviceLabel)}</span> :
           <Settings2 size={22} aria-hidden="true"/>}
         <span>设备</span>
       </button>
@@ -104,7 +110,7 @@ export function InboxSidebar({
           </button>;
         })}
       </div>
-      <button className="relay-footer" type="button" onClick={onDevice} aria-label="服务器设置"
+      <button className="relay-footer" type="button" onClick={onServer} aria-label="服务器设置"
         title={snapshot.relayUrl ?? "服务器设置"}>
         <span className="relay-icon"><Server size={17} aria-hidden="true"/></span>
         <span className="relay-label"><strong>{relayStatus}</strong>
