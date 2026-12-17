@@ -1,138 +1,120 @@
 #!/usr/bin/env bash
+# Run as root on a dedicated Debian/Ubuntu server with systemd.
 set -Eeuo pipefail
-
-# One-command installer for the self-hosted relay on Debian/Ubuntu x86_64.
-# Run as root. The relay source is built locally and listens only on loopback.
-
-readonly RELAY_IP="8.208.24.9"
 readonly REPOSITORY="https://github.com/XQS154921/PrivateChat.git"
 readonly SERVICE_USER="private-chat-relay"
 readonly DATA_DIR="/var/lib/private-chat-relay"
 readonly CONFIG_DIR="/etc/private-chat-relay"
 readonly INSTALL_DIR="/opt/private-chat-relay"
+readonly BIN="$INSTALL_DIR/private-chat-relay"
+readonly CADDY_CONFIG="/etc/caddy/Caddyfile"
 
 log() { printf '\n[private-chat] %s\n' "$*"; }
 fail() { printf '\n[private-chat] ERROR: %s\n' "$*" >&2; exit 1; }
 
-[[ "$(id -u)" -eq 0 ]] || fail "Please run this installer as root."
-[[ "$(uname -m)" == "x86_64" ]] || fail "This installer currently supports x86_64 only."
-[[ -r /etc/os-release ]] || fail "Cannot identify this Linux distribution."
-# shellcheck disable=SC1091
-. /etc/os-release
-[[ "${ID:-}" == "debian" || "${ID:-}" == "ubuntu" ]] || fail "Debian or Ubuntu is required."
-
-log "Installing build and HTTPS prerequisites"
-export DEBIAN_FRONTEND=noninteractive
-apt-get update
-apt-get install -y --no-install-recommends ca-certificates curl git gnupg build-essential pkg-config debian-keyring debian-archive-keyring apt-transport-https openssl
-
-log "Installing the official stable Caddy package"
-curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' \
-  | gpg --dearmor --yes -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
-curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' \
-  > /etc/apt/sources.list.d/caddy-stable.list
-chmod o+r /usr/share/keyrings/caddy-stable-archive-keyring.gpg /etc/apt/sources.list.d/caddy-stable.list
-apt-get update
-apt-get install -y --no-install-recommends caddy
-
-log "Installing the relay service and preserving its data/config if already present"
-if ! getent passwd "$SERVICE_USER" >/dev/null; then
-  useradd --system --home "$DATA_DIR" --shell /usr/sbin/nologin "$SERVICE_USER"
-fi
-install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 0750 "$DATA_DIR"
-install -d -o root -g "$SERVICE_USER" -m 0750 "$CONFIG_DIR"
-install -d -o root -g root -m 0755 "$INSTALL_DIR"
-
-built_relay=0
-if [[ ! -x "$INSTALL_DIR/private-chat-relay" ]]; then
-  log "Building the relay (first install only; this may take several minutes)"
-  if [[ ! -x /root/.cargo/bin/rustup ]]; then
-    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-      | sh -s -- -y --profile minimal --default-toolchain 1.100.1
-  fi
-  export PATH="/root/.cargo/bin:$PATH"
-  rustup toolchain install 1.100.1 --profile minimal
-
-  build_dir="$(mktemp -d /tmp/private-chat-relay-build.XXXXXX)"
-  cleanup() { rm -rf -- "$build_dir"; }
-  trap cleanup EXIT
-  git clone --depth 1 --branch main "$REPOSITORY" "$build_dir/source"
-  cd "$build_dir/source"
-  CARGO_BUILD_JOBS=1 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_LTO=false \
-    cargo build --locked --release -p private-chat-relay
-  install -o root -g root -m 0755 target/release/private-chat-relay "$INSTALL_DIR/private-chat-relay"
-  built_relay=1
-else
-  log "Existing relay binary found; skipping the Rust rebuild"
-fi
-
-if [[ ! -f "$CONFIG_DIR/relay.env" ]]; then
-  printf 'RELAY_BIND=127.0.0.1:8080\nRELAY_DATA_DIR=%s\nRELAY_MAX_STORAGE_GIB=12\n' \
-    "$DATA_DIR" > "$CONFIG_DIR/relay.env"
-  chown root:"$SERVICE_USER" "$CONFIG_DIR/relay.env"
-  chmod 0640 "$CONFIG_DIR/relay.env"
-fi
-
-cat > /etc/systemd/system/private-chat-relay.service <<'EOF'
-[Unit]
-Description=Private Chat Rust Relay
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=private-chat-relay
-Group=private-chat-relay
-EnvironmentFile=/etc/private-chat-relay/relay.env
-WorkingDirectory=/var/lib/private-chat-relay
-ExecStart=/opt/private-chat-relay/private-chat-relay
-Restart=on-failure
-RestartSec=3
-NoNewPrivileges=true
-PrivateTmp=true
-PrivateDevices=true
-ProtectSystem=strict
-ProtectHome=true
-ProtectKernelTunables=true
-ProtectKernelModules=true
-ProtectControlGroups=true
-RestrictSUIDSGID=true
-LockPersonality=true
-MemoryDenyWriteExecute=true
-ReadWritePaths=/var/lib/private-chat-relay
-
-[Install]
-WantedBy=multi-user.target
-EOF
-systemctl daemon-reload
-systemctl enable private-chat-relay
-if [[ "$built_relay" -eq 1 ]] || ! systemctl is-active --quiet private-chat-relay; then
-  if systemctl is-active --quiet private-chat-relay; then
-    systemctl restart private-chat-relay
-  else
-    systemctl start private-chat-relay
-  fi
-fi
-local_healthy=0
-for _ in $(seq 1 30); do
-  if curl --fail --silent --show-error --max-time 3 http://127.0.0.1:8080/healthz 2>/dev/null | grep -qx 'ok'; then
-    local_healthy=1
-    break
-  fi
-  sleep 1
-done
-[[ "$local_healthy" -eq 1 ]] || fail "Relay did not pass its local health check; inspect journalctl -u private-chat-relay."
-
-if [[ -f /etc/caddy/Caddyfile ]]; then
-  cp -a /etc/caddy/Caddyfile "/etc/caddy/Caddyfile.backup.$(date -u +%Y%m%dT%H%M%SZ)"
-fi
-cat > /etc/caddy/Caddyfile <<EOF
-{
-    acme_ca https://acme-v02.api.letsencrypt.org/directory
-    default_sni ${RELAY_IP}
+valid_ip() {
+  python3 -c 'import ipaddress,sys
+try:
+    ip = ipaddress.IPv4Address(sys.argv[1])
+except ValueError:
+    sys.exit(1)
+sys.exit(0 if ip.is_global and not ip.is_multicast and not ip.is_reserved else 1)' "$1"
 }
 
-${RELAY_IP} {
+public_ip() {
+  local candidate url
+  if [[ -n "${RELAY_IP:-}" ]]; then
+    valid_ip "$RELAY_IP" || return 1
+    printf '%s\n' "$RELAY_IP"
+    return
+  fi
+  for url in https://api.ipify.org https://ipv4.icanhazip.com; do
+    candidate=$(curl -4fsS --max-time 8 --max-filesize 64 "$url" 2>/dev/null) || continue
+    if valid_ip "$candidate"; then
+      printf '%s\n' "$candidate"
+      return
+    fi
+  done
+  return 1
+}
+
+wait_for_relay() {
+  for _ in {1..30}; do
+    if curl -fsS --max-time 3 http://127.0.0.1:8080/healthz 2>/dev/null | grep -qx ok &&
+       [[ "$(curl -s --max-time 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/v1/members)" == 401 ]]; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+build_relay() {
+  log "Compiling the relay. This can take several minutes."
+  export PATH="/root/.cargo/bin:$PATH"
+  if [[ ! -x /root/.cargo/bin/rustup ]]; then
+    curl --proto '=https' --tlsv1.2 -fsSL --retry 3 https://sh.rustup.rs -o "$work/rustup.sh"
+    sh "$work/rustup.sh" -y --profile minimal --default-toolchain none --no-modify-path
+  fi
+  git clone --depth 1 --branch main "$REPOSITORY" "$work/source"
+  (
+    cd "$work/source"
+    log "Building $(git rev-parse --short HEAD)"
+    rustup toolchain install "$(awk -F'"' '/^channel =/ {print $2}' rust-toolchain.toml)" --profile minimal
+    CARGO_BUILD_JOBS=1 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_LTO=false \
+      cargo build --locked --release -p private-chat-relay
+  )
+  install -o root -g root -m 0755 "$work/source/target/release/private-chat-relay" "$work/relay.new"
+}
+
+upgrade_relay() {
+  local backup
+  [[ -x "$BIN" && -f "$CONFIG_DIR/relay.env" && -f "$DATA_DIR/relay.sqlite" ]] ||
+    fail "Existing installation not found. Run without --upgrade to install."
+  systemctl is-active --quiet private-chat-relay || fail "Existing relay is not running."
+  build_relay
+  backup=$(mktemp -d "$INSTALL_DIR/backup-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXXXX")
+  cp -a "$BIN" "$backup/relay"
+  cp -a "$CONFIG_DIR/relay.env" "$backup/relay.env"
+  python3 - "$DATA_DIR/relay.sqlite" "$backup/relay.sqlite" <<'PY'
+import sqlite3, sys
+with sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True) as src, sqlite3.connect(sys.argv[2]) as dst:
+    src.backup(dst)
+    if dst.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+        raise RuntimeError("Database backup check failed")
+PY
+  log "Backup verified: $backup"
+  mv -f "$work/relay.new" "$BIN"
+  if ! systemctl restart private-chat-relay || ! wait_for_relay; then
+    log "Upgrade failed. Restoring the previous program."
+    cp -a "$backup/relay" "$work/restore"
+    mv -f "$work/restore" "$BIN"
+    systemctl restart private-chat-relay
+    fail "Inspect journalctl -u private-chat-relay. The database backup is in $backup."
+  fi
+  log "Relay updated. Registration settings and HTTPS configuration preserved."
+}
+
+install_caddy() {
+  log "Installing Caddy"
+  curl -fsSL --retry 3 https://dl.cloudsmith.io/public/caddy/stable/gpg.key -o "$work/caddy.key"
+  gpg --batch --dearmor -o "$work/caddy.gpg" "$work/caddy.key"
+  curl -fsSL --retry 3 https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt -o "$work/caddy.list"
+  install -m 0644 "$work/caddy.gpg" /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+  install -m 0644 "$work/caddy.list" /etc/apt/sources.list.d/caddy-stable.list
+  apt-get update
+  apt-get install -y --no-install-recommends caddy
+}
+
+write_caddyfile() {
+  cat <<EOF
+# Managed by Private Chat
+{
+    acme_ca https://acme-v02.api.letsencrypt.org/directory
+    default_sni ${1}
+}
+
+${1} {
     tls {
         issuer acme {
             profile shortlived
@@ -142,37 +124,92 @@ ${RELAY_IP} {
     reverse_proxy 127.0.0.1:8080
 }
 EOF
-caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+}
 
-# If UFW is already active, allow HTTPS and the ACME HTTP challenge. Do not
-# enable UFW automatically because doing so could lock the owner out of SSH.
-if command -v ufw >/dev/null 2>&1 && ufw status | grep -q '^Status: active'; then
-  ufw allow 80/tcp
-  ufw allow 443/tcp
-fi
-
-systemctl enable --now caddy
-systemctl restart caddy
-
-log "Waiting for the public HTTPS health check"
-healthy=0
-for _ in $(seq 1 36); do
-  if curl --fail --silent --show-error --max-time 8 "https://${RELAY_IP}/healthz" 2>/dev/null | grep -q '^ok$'; then
-    healthy=1
-    break
+setup_https() {
+  local ip="$1"
+  write_caddyfile "$ip" > "$work/Caddyfile"
+  caddy validate --config "$work/Caddyfile" --adapter caddyfile
+  if [[ -f "$CADDY_CONFIG" ]]; then
+    cp -a "$CADDY_CONFIG" "$CADDY_CONFIG.backup.$(date -u +%Y%m%dT%H%M%SZ)"
   fi
-  sleep 10
-done
+  install -m 0644 "$work/Caddyfile" "$CADDY_CONFIG"
+  if command -v ufw >/dev/null && LC_ALL=C ufw status | grep -q '^Status: active'; then
+    ufw allow 80/tcp
+    ufw allow 443/tcp
+  fi
+  systemctl enable caddy
+  systemctl restart caddy
+  log "Waiting for a public certificate. Allow inbound TCP 80 and 443 in your cloud firewall."
+  for _ in {1..36}; do
+    if curl -fsS --max-time 8 "https://$ip/healthz" 2>/dev/null | grep -qx ok; then
+      log "Deployment complete. Relay URL: https://$ip"
+      return 0
+    fi
+    sleep 10
+  done
+  fail "Local relay is running. Check public IP $ip, TCP 80/443 and journalctl -u caddy -n 60."
+}
 
-if [[ "$healthy" -ne 1 ]]; then
-  printf '\nThe local relay is running, but public HTTPS is not ready yet.\n' >&2
-  printf 'Check Alibaba Cloud firewall inbound TCP ports 80 and 443, then run:\n' >&2
-  printf '  journalctl -u caddy -n 60 --no-pager\n' >&2
-  exit 2
-fi
+install_relay() {
+  local ip
+  if [[ -e "$CADDY_CONFIG" ]] && ! grep -qxF '# Managed by Private Chat' "$CADDY_CONFIG"; then
+    fail "Existing Caddy configuration detected. Use --upgrade for an existing relay, or use a dedicated server."
+  fi
+  ip=$(public_ip) || fail "Could not determine public IPv4. Set RELAY_IP explicitly."
+  log "Public IPv4: $ip"
+  if ! getent passwd "$SERVICE_USER" >/dev/null; then
+    useradd --system --user-group --home "$DATA_DIR" --shell /usr/sbin/nologin "$SERVICE_USER"
+  fi
+  install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 0750 "$DATA_DIR"
+  install -d -o root -g "$SERVICE_USER" -m 0750 "$CONFIG_DIR"
+  if [[ ! -x "$BIN" ]]; then
+    build_relay
+    mv -f "$work/relay.new" "$BIN"
+  else
+    log "Reusing installed relay. Use --upgrade to update the program."
+  fi
+  if [[ ! -e "$CONFIG_DIR/relay.env" ]]; then
+    printf 'RELAY_BIND=127.0.0.1:8080\nRELAY_DATA_DIR=%s\nRELAY_MAX_STORAGE_GIB=12\n' \
+      "$DATA_DIR" > "$work/relay.env"
+    install -o root -g "$SERVICE_USER" -m 0640 "$work/relay.env" "$CONFIG_DIR/relay.env"
+    log "Open registration: anyone who can reach this server can join and see member names."
+  fi
+  if [[ -f "$work/source/deploy/private-chat-relay.service" ]]; then
+    install -m 0644 "$work/source/deploy/private-chat-relay.service" /etc/systemd/system/private-chat-relay.service
+  elif [[ ! -f /etc/systemd/system/private-chat-relay.service ]]; then
+    fail "Relay unit missing. Restore the service file from deploy/private-chat-relay.service."
+  fi
+  systemctl daemon-reload
+  systemctl enable --now private-chat-relay
+  wait_for_relay || fail "Local relay did not become ready. Inspect journalctl -u private-chat-relay."
+  if ! command -v caddy >/dev/null; then install_caddy; fi
+  setup_https "$ip"
+}
 
-log "Deployment complete"
-printf 'Relay URL: https://%s\n' "$RELAY_IP"
-printf 'Health check: https://%s/healthz\n' "$RELAY_IP"
-printf 'Keep Caddy running so its short-lived IP certificate can renew automatically.\n'
-printf 'Registration is open unless RELAY_ENROLLMENT_TOKEN is set in %s/relay.env.\n' "$CONFIG_DIR"
+main() {
+  [[ "$#" -eq 0 || ( "$#" -eq 1 && "${1:-}" == --upgrade ) ]] || fail "Usage: bash install.sh [--upgrade]"
+  [[ $(id -u) == 0 ]] || fail "Run as root."
+  [[ $(uname -m) =~ ^(x86_64|aarch64)$ ]] || fail "Expected x86_64 or aarch64."
+  [[ -d /run/systemd/system && -r /etc/os-release ]] || fail "A Debian/Ubuntu server with systemd is required."
+  # shellcheck disable=SC1091
+  . /etc/os-release
+  [[ "${ID:-}" == debian || "${ID:-}" == ubuntu ]] || fail "Debian or Ubuntu is required."
+  export DEBIAN_FRONTEND=noninteractive HOME=/root
+  umask 022
+  log "Installing dependencies"
+  apt-get update
+  apt-get install -y --no-install-recommends ca-certificates curl git gnupg build-essential pkg-config python3 util-linux passwd
+  exec 8>/run/private-chat-relay-upgrade.lock
+  flock -n 8 || fail "Another installation is in progress."
+  install -d -o root -g root -m 0755 "$INSTALL_DIR"
+  work=$(mktemp -d "$INSTALL_DIR/.build.XXXXXXXX")
+  trap 'rm -rf -- "$work"' EXIT
+  if [[ "${1:-}" == --upgrade ]]; then
+    upgrade_relay
+  else
+    install_relay
+  fi
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi

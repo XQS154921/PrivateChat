@@ -2,6 +2,18 @@
 
 A self-hosted Rust relay and shared Rust client core for a Tauri 2 Windows/Android messenger. The client includes encrypted one-to-one messaging, incoming contact requests, local SQLite state, and targeted resumable encrypted file delivery. It is an early release, not independently audited or suitable for high-risk communications.
 
+## 一键部署聊天服务器
+
+使用带 systemd 的 Debian 或 Ubuntu 专用服务器，支持 x86_64 和 ARM64。以 **root** 登录，确保有独立公网 IPv4，云安全组允许 TCP 80、443 入站。服务器需要能访问 GitHub、Rust 软件源和 Caddy 软件源。没有预装 curl、Git、Rust 或 Caddy 也可以使用。
+
+全新服务器复制下面这一行执行。脚本会自动识别公网 IPv4，编译中继，配置 HTTPS 证书和开机启动。首次编译可能需要十几分钟。成功后，将末尾的 `Relay URL` 填入客户端。
+
+```bash
+apt-get update && apt-get install -y ca-certificates curl && f=$(mktemp) && curl -fsSL --retry 3 https://raw.githubusercontent.com/XQS154921/PrivateChat/main/deploy/install.sh -o "$f" && bash "$f"
+```
+
+默认开放注册，能访问中继的人都能注册并查看服务器成员。请按需限制访问。[部署说明、升级命令与注册设置](deploy/README.md) · [查看安装脚本](deploy/install.sh)
+
 ## 插件开发
 
 [中文插件格式与导入指南](docs/plugins.md) · [下载可导入的 JSON 示例](examples/daily-note.json)

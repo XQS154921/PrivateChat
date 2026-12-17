@@ -1,8 +1,47 @@
-# Linux VPS deployment (manual)
+# Private Chat 中继服务器
 
-These are hardened starting examples, not a complete unattended installer. The relay requires HTTPS termination and has no per-identity request rate limit. It does enforce a configurable active-file quota, bounded message queues, and concurrency limit, but keep it private/testing-only until rate limits and further operational safeguards are implemented.
+## 新服务器一键部署
 
-## Prerequisites
+适用于带 systemd 的 Debian / Ubuntu 专用服务器，支持 x86_64 与 ARM64。以 root 身份运行。需要独立公网 IPv4、可用的 80/443 端口和足够的编译及附件存储空间。请先在云安全组放行 TCP 80 和 443 入站。脚本不会修改云平台安全组。
+
+```bash
+apt-get update && apt-get install -y ca-certificates curl && f=$(mktemp) && curl -fsSL --retry 3 https://raw.githubusercontent.com/XQS154921/PrivateChat/main/deploy/install.sh -o "$f" && bash "$f"
+```
+
+- 安装依赖，从 main 分支编译中继，建立专用系统用户和 systemd 服务。中继只监听本机 127.0.0.1:8080。
+- 通过 ipify 或 icanhazip 自动获取公网 IPv4。若出口地址与入口不同，请在命令末尾将 `bash "$f"` 换成 `RELAY_IP=你的公网IPv4 bash "$f"`，把占位文字替换为实际 IP。
+- 使用 Caddy 申请和续期 HTTPS 证书。已启用 UFW 时放行 80 和 443。已有其他 Caddy 站点时停止安装，避免覆盖原站点。
+- 等到输出 `Deployment complete. Relay URL: https://...` 后，将这个地址填入客户端。首次安装默认开放注册。脚本启动后请保留终端连接，编译时间随服务器性能而变化。
+
+## 已安装服务器一键升级
+
+适用于使用本项目安装脚本、默认目录和本机 8080 端口的服务器。使用旧脚本部署的服务器也选此命令。
+
+```bash
+apt-get update && apt-get install -y ca-certificates curl && f=$(mktemp) && curl -fsSL --retry 3 https://raw.githubusercontent.com/XQS154921/PrivateChat/main/deploy/install.sh -o "$f" && bash "$f" --upgrade
+```
+
+升级时先编译，再将旧程序、配置和 SQLite 一致性备份存到 `/opt/private-chat-relay/backup-*`，然后替换程序并重启。原有注册方式和 Caddy 配置保持不变。若新服务未通过本机健康检查，脚本会尝试恢复旧程序。备份不含附件目录，数据库不会自动回滚。需要完整备份时请另行备份数据目录。
+
+## 验证与排查
+
+查看本机中继状态，预期输出 `ok`。
+
+```bash
+curl -fsS http://127.0.0.1:8080/healthz
+```
+
+若本机正常但 HTTPS 未就绪，请核对公网 IP、云安全组及防火墙，再查看日志。
+
+```bash
+journalctl -u caddy -u private-chat-relay -n 60 --no-pager
+```
+
+## Manual deployment
+
+The following steps are for manual installation on a server with a hostname. The relay requires HTTPS termination and has no per-identity request rate limit. It does enforce a configurable active-file quota, bounded message queues, and concurrency limit, but keep it private/testing-only until rate limits and further operational safeguards are implemented.
+
+### Prerequisites
 
 - A supported Linux VPS, enough free disk for a 10 GiB file plus operating-system overhead, and a DNS hostname pointed at the VPS.
 - A Rust Linux x86_64 release binary. After CI runs on main, download the private-chat-relay-linux-x86_64 artifact from that GitHub Actions run, or build on Linux with cargo build --release -p private-chat-relay.
@@ -24,7 +63,7 @@ These are hardened starting examples, not a complete unattended installer. The r
 6. From a separate network, test HTTPS /healthz and the mailbox enrollment flow. Confirm inbound firewall rules, disk capacity, backup/restore and expiry cleanup before inviting anyone.
 
 This repository does not store or use VPS addresses, passwords, SSH keys, domain names or certificates. Do not deploy with credentials previously disclosed in chat; rotate them first.
-## 升级与注册方式
+## 注册方式与客户端兼容性
 
 先升级中继程序，再更新客户端。中继启动时自动创建成员表，保留原有数据库和信箱。新版客户端首次连接后会向服务器登记昵称、设备 ID 和公钥。旧版客户端不发送心跳，在升级前不会出现在目录中。
 
