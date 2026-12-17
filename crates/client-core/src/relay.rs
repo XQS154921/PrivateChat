@@ -19,6 +19,19 @@ pub(crate) struct Member {
     pub online: bool,
 }
 
+#[derive(Deserialize)]
+pub(crate) struct AdminGrant {
+    pub token: String,
+    pub expires_in: u64,
+}
+
+fn admin_header(token: &str) -> Result<header::HeaderValue, RelayError> {
+    let mut value =
+        header::HeaderValue::from_str(token).map_err(|_| RelayError::InvalidIdentifier)?;
+    value.set_sensitive(true);
+    Ok(value)
+}
+
 const MAX_RECIPIENTS: usize = 1_000;
 
 #[derive(Debug, Error)]
@@ -125,14 +138,45 @@ impl RelayClient {
         Ok(())
     }
 
+    pub(crate) async fn admin_login(
+        &self,
+        mailbox: &DeviceMailbox,
+        password: &str,
+    ) -> Result<AdminGrant, RelayError> {
+        let response = self
+            .request(Method::POST, "v1/admin/login", Some(&mailbox.read_token))
+            .json(&serde_json::json!({"password":password}))
+            .timeout(std::time::Duration::from_secs(25))
+            .send()
+            .await?;
+        Self::parse_success(response).await
+    }
+
+    pub(crate) async fn admin_logout(
+        &self,
+        mailbox: &DeviceMailbox,
+        token: &str,
+    ) -> Result<(), RelayError> {
+        let response = self
+            .request(Method::POST, "v1/admin/logout", Some(&mailbox.read_token))
+            .header("x-admin-session", admin_header(token)?)
+            .timeout(std::time::Duration::from_secs(8))
+            .send()
+            .await?;
+        Self::expect_success(response).await?;
+        Ok(())
+    }
+
     pub(crate) async fn admin_members(
         &self,
         mailbox: &DeviceMailbox,
+        token: &str,
         after: &str,
     ) -> Result<Vec<crate::client::AdminMember>, RelayError> {
         let response = self
             .request(Method::GET, "v1/admin/members", Some(&mailbox.read_token))
             .query(&[("after", after)])
+            .header("x-admin-session", admin_header(token)?)
             .send()
             .await?;
         Self::parse_success(response).await
@@ -141,6 +185,7 @@ impl RelayClient {
     pub(crate) async fn remove_member(
         &self,
         mailbox: &DeviceMailbox,
+        token: &str,
         id: &str,
     ) -> Result<(), RelayError> {
         validate_id(id)?;
@@ -150,6 +195,7 @@ impl RelayClient {
                 &format!("v1/admin/members/{id}"),
                 Some(&mailbox.read_token),
             )
+            .header("x-admin-session", admin_header(token)?)
             .send()
             .await?;
         Self::expect_success(response).await?;

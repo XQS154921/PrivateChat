@@ -86,3 +86,11 @@
 .short-screen .ai-compose textarea { height: 46px; }
 .short-screen .composer-area { padding-block: 2px max(2px, env(safe-area-inset-bottom)); }
 .short-screen .security-strip span { display: none; }
+
+.admin-login { max-width: 460px; padding-block: 18px; margin: clamp(8px, 6dvh, 56px) auto; }
+.admin-login > * + * { border-top: 0; }
+.admin-host { padding: 12px; margin-bottom: 18px; border-radius: 10px; background: var(--canvas); }
+.admin-host small { margin: 0 0 5px; }
+.admin-login input { margin: 8px 0 14px; }
+.admin-login button { width: 100%; min-height: 46px; }
+.admin-login p:last-child { margin-bottom: 0; }

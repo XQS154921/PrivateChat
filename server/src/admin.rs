@@ -3,28 +3,6 @@ use axum::extract::{Path, Query, State};
 use serde::Deserialize;
 
 impl AppState {
-    /// Only the operator can designate a device. A public mailbox ID is not a login credential.
-    pub fn with_admin_mailbox(mut self, id: &str) -> anyhow::Result<Self> {
-        self.admin_mailbox = if id.is_empty() {
-            None
-        } else {
-            Some(
-                Uuid::parse_str(id)
-                    .map_err(|_| anyhow::anyhow!("Invalid RELAY_ADMIN_MAILBOX_ID"))?
-                    .to_string(),
-            )
-        };
-        Ok(self)
-    }
-
-    async fn require_admin(&self, headers: &HeaderMap) -> Result<String, ApiError> {
-        let caller = authenticate_reader(self, headers).await?;
-        if self.admin_mailbox.as_ref() != Some(&caller) {
-            return Err(ApiError::Forbidden);
-        }
-        Ok(caller)
-    }
-
     // The database commit revokes access immediately. Keep a durable work list across
     // restarts so interruption during disk cleanup never leaves unreachable chunks forever.
     pub(super) async fn drain_file_cleanup(&self) -> anyhow::Result<()> {
@@ -129,9 +107,10 @@ pub(super) async fn remove(
 ) -> Result<StatusCode, ApiError> {
     let admin = state.require_admin(&headers).await?;
     if id == admin {
-        return Err(ApiError::Conflict("cannot remove the administrator device"));
+        return Err(ApiError::Conflict("cannot remove your current device"));
     }
     state.remove_mailbox(&id).await?;
+    state.end_admin_session(&id).await;
     if state.drain_file_cleanup().await.is_err() {
         tracing::warn!("Deferred removed mailbox file cleanup");
     }

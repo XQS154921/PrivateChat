@@ -1,4 +1,6 @@
 mod admin;
+mod admin_auth;
+pub use admin_auth::hash_admin_password;
 mod files;
 mod mailboxes;
 mod members;
@@ -46,7 +48,7 @@ const DEFAULT_POLL_LIMIT: i64 = 50;
 #[derive(Clone)]
 pub struct AppState {
     db: SqlitePool,
-    admin_mailbox: Option<String>,
+    admin: Option<Arc<admin_auth::Admin>>,
     // Hold through authentication and insert so a removed sender cannot enqueue more work.
     membership: Arc<RwLock<()>>,
     files_dir: Arc<PathBuf>,
@@ -100,7 +102,7 @@ impl AppState {
         ] { sqlx::query(sql).execute(&db).await?; }
         let state = Self {
             db,
-            admin_mailbox: None,
+            admin: None,
             membership: Arc::new(RwLock::new(())),
             files_dir: Arc::new(files_dir),
             enrollment_token_hash: (!enrollment_token.is_empty())
@@ -164,6 +166,8 @@ enum ApiError {
     BadRequest(&'static str),
     Unauthorized,
     Forbidden,
+    AdminDisabled,
+    LoginLimited,
     NotFound,
     Conflict(&'static str),
     TooLarge,
@@ -179,7 +183,12 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, error) = match self {
             Self::BadRequest(s) => (StatusCode::BAD_REQUEST, s),
-            Self::Forbidden => (StatusCode::FORBIDDEN, "administrator device required"),
+            Self::Forbidden => (StatusCode::FORBIDDEN, "administrator login required"),
+            Self::AdminDisabled => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "administrator password not configured",
+            ),
+            Self::LoginLimited => (StatusCode::TOO_MANY_REQUESTS, "try again later"),
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
             Self::NotFound => (StatusCode::NOT_FOUND, "not found"),
             Self::Conflict(s) => (StatusCode::CONFLICT, s),
@@ -328,6 +337,11 @@ pub fn router(state: AppState) -> axum::Router {
             post(members::heartbeat).layer(axum::extract::DefaultBodyLimit::max(2048)),
         )
         .route("/v1/members", get(members::list))
+        .route(
+            "/v1/admin/login",
+            post(admin_auth::login).layer(axum::extract::DefaultBodyLimit::max(2048)),
+        )
+        .route("/v1/admin/logout", post(admin_auth::logout))
         .route("/v1/admin/members", get(admin::list))
         .route("/v1/admin/members/{id}", delete(admin::remove))
         .route(

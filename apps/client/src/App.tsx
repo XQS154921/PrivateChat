@@ -377,7 +377,7 @@ function App() {
       <AssistantWindow visible={modal==="ai"} back={dismissModal} enabled={setAIEnabled}/>
     </section>
     {modal === "admin" && snapshot.mailboxId && <section ref={dialogRef} className="settings-page" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
-      <ServerAdmin self={snapshot.mailboxId} back={dismissModal} changed={directory.retry}/>
+      <ServerAdmin relay={snapshot.relayUrl ?? ""} self={snapshot.mailboxId} back={dismissModal} changed={directory.retry}/>
     </section>}
     {modal === "device" && <section ref={dialogRef} className="settings-page" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
       <Settings admin={() => open("admin")} ai={() => open("ai")} aiEnabled={aiEnabled} snapshot={snapshot} avatar={appearance.value.avatar} history={historyExport} back={dismissModal}

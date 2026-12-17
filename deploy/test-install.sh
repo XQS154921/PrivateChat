@@ -71,15 +71,19 @@ grep -qxF '# custom proxy' "$CADDY_CONFIG"
 python3 - "$DATA_DIR/relay.sqlite" <<'PY'
 import sqlite3,sys
 with sqlite3.connect(sys.argv[1]) as db:
-    db.execute("CREATE TABLE mailboxes(id TEXT PRIMARY KEY)")
-    db.execute("INSERT INTO mailboxes VALUES('11111111-1111-4111-8111-111111111111')")
     db.execute("CREATE TABLE history(id INTEGER)")
     db.execute("INSERT INTO history VALUES(42)")
 PY
-if ( set -e; prepare_admin_config 11111111-1111-4111-8111-222222222222 ) 2>/dev/null; then exit 1; fi
+prompt_admin_hash() { return 1; }
+if ( set -e; prepare_admin_config --admin-password ) 2>/dev/null; then exit 1; fi
 cmp "$CONFIG_DIR/relay.env" "$sandbox/expected.env"
-upgrade_relay 11111111-1111-4111-8111-111111111111
-grep -qxF 'RELAY_ADMIN_MAILBOX_ID=11111111-1111-4111-8111-111111111111' "$CONFIG_DIR/relay.env"
+prompt_admin_hash() { printf '%s\n' '$argon2id$test-only'; }
+echo 'RELAY_ADMIN_MAILBOX_ID=obsolete' >> "$CONFIG_DIR/relay.env"
+upgrade_relay --admin-password
+grep -qxF 'RELAY_ADMIN_PASSWORD_HASH=$argon2id$test-only' "$CONFIG_DIR/relay.env"
+! grep -q RELAY_ADMIN_MAILBOX_ID "$CONFIG_DIR/relay.env" || exit 1
+prepare_admin_config off
+! grep -q RELAY_ADMIN_PASSWORD_HASH "$work/admin.env" || exit 1
 grep -qxF 'RELAY_ENROLLMENT_TOKEN=example-test-configuration-keep-on-upgrade' "$CONFIG_DIR/relay.env"
 cp "$CONFIG_DIR/relay.env" "$sandbox/expected.env"
 grep -qx v2 "$BIN"

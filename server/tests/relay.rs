@@ -589,13 +589,15 @@ async fn administrator_revokes_only_the_selected_mailbox() {
     let get = |app, token| call(app, Method::GET, list, token, Value::Null, None);
     assert_eq!(
         get(&original, Some(&owner.read)).await.0,
-        StatusCode::FORBIDDEN
+        StatusCode::SERVICE_UNAVAILABLE
     );
     let state = AppState::new(temp.path(), String::new(), 12 * 1024 * 1024 * 1024)
         .await
         .unwrap();
-    assert!(state.clone().with_admin_mailbox("invalid").is_err());
-    let app = router(state.with_admin_mailbox(&owner.id).unwrap());
+    assert!(state.clone().with_admin_password_hash("invalid").is_err());
+    let password = "test server administrator";
+    let hash = private_chat_relay::hash_admin_password(password).unwrap();
+    let app = router(state.with_admin_password_hash(&hash).unwrap());
     for (token, expected) in [
         (None, StatusCode::UNAUTHORIZED),
         (Some(owner.write.as_str()), StatusCode::UNAUTHORIZED),
@@ -609,6 +611,96 @@ async fn administrator_revokes_only_the_selected_mailbox() {
             expected
         );
     }
+    let login = "/v1/admin/login";
+    assert_eq!(
+        call(
+            &app,
+            Method::POST,
+            login,
+            Some(&owner.read),
+            json!({"password":"wrong"}),
+            None
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let (status, grant, headers) = call(
+        &app,
+        Method::POST,
+        login,
+        Some(&owner.read),
+        json!({"password":password}),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["cache-control"], "no-store");
+    assert_eq!(grant["expires_in"], 900);
+    let session = Some(("x-admin-session", grant["token"].as_str().unwrap()));
+    assert_eq!(
+        call(
+            &app,
+            Method::GET,
+            list,
+            Some(&peer.read),
+            Value::Null,
+            session
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let (status, other, _) = call(
+        &app,
+        Method::POST,
+        login,
+        Some(&peer.read),
+        json!({"password":password}),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let other = Some(("x-admin-session", other["token"].as_str().unwrap()));
+    assert_eq!(
+        call(
+            &app,
+            Method::GET,
+            list,
+            Some(&peer.read),
+            Value::Null,
+            other
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(
+            &app,
+            Method::POST,
+            "/v1/admin/logout",
+            Some(&peer.read),
+            Value::Null,
+            other
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        call(
+            &app,
+            Method::GET,
+            list,
+            Some(&peer.read),
+            Value::Null,
+            other
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
     assert_eq!(
         call(
             &app,
@@ -616,7 +708,7 @@ async fn administrator_revokes_only_the_selected_mailbox() {
             &format!("{list}/{}", owner.id),
             Some(&owner.read),
             Value::Null,
-            None
+            session
         )
         .await
         .0,
@@ -634,7 +726,15 @@ async fn administrator_revokes_only_the_selected_mailbox() {
     .await
     .0
     .is_success());
-    let (_, members, _) = get(&app, Some(&owner.read)).await;
+    let (_, members, _) = call(
+        &app,
+        Method::GET,
+        list,
+        Some(&owner.read),
+        Value::Null,
+        session,
+    )
+    .await;
     assert_eq!(members.as_array().unwrap().len(), 4);
     assert!(members
         .as_array()
@@ -695,7 +795,7 @@ async fn administrator_revokes_only_the_selected_mailbox() {
                 &target,
                 Some(&owner.read),
                 Value::Null,
-                None
+                session
             )
             .await
             .0,
@@ -703,12 +803,19 @@ async fn administrator_revokes_only_the_selected_mailbox() {
         );
     }
     assert_eq!(
-        get(&app, Some(&owner.read))
-            .await
-            .1
-            .as_array()
-            .unwrap()
-            .len(),
+        call(
+            &app,
+            Method::GET,
+            list,
+            Some(&owner.read),
+            Value::Null,
+            session
+        )
+        .await
+        .1
+        .as_array()
+        .unwrap()
+        .len(),
         3
     );
     assert_eq!(

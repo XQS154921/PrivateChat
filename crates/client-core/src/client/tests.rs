@@ -5,9 +5,14 @@ use tempfile::TempDir;
 
 const TOKEN: &str = "test-only-device-enrollment-00000000";
 async fn devices() -> (TempDir, Client, Client, Client) {
+    devices_with_admin("").await
+}
+async fn devices_with_admin(hash: &str) -> (TempDir, Client, Client, Client) {
     let dir = TempDir::new().unwrap();
     let state = AppState::new(dir.path(), TOKEN.into(), DEFAULT_STORAGE_QUOTA_BYTES)
         .await
+        .unwrap()
+        .with_admin_password_hash(hash)
         .unwrap();
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", socket.local_addr().unwrap());
@@ -627,4 +632,25 @@ async fn text_recall_is_authenticated_scoped_and_survives_offline_delivery() {
         .contacts
         .iter()
         .any(|x| x.last == "稍后删除"));
+}
+
+#[tokio::test]
+async fn different_devices_can_login_and_logout_independently() {
+    let password = "server administrator test phrase";
+    let hash = private_chat_relay::hash_admin_password(password).unwrap();
+    let (_dir, a, b, c) = devices_with_admin(&hash).await;
+    let cid = c.snapshot().unwrap().mailbox_id.unwrap();
+    assert!(a.admin_members().await.is_err());
+    assert!(b.admin_login("invalid").await.is_err());
+    assert!(b.remove_member(&cid).await.is_err());
+    assert_eq!(a.admin_login(password).await.unwrap(), 900);
+    assert_eq!(b.admin_login(password).await.unwrap(), 900);
+    assert_eq!(a.admin_members().await.unwrap().len(), 3);
+    a.admin_logout().await.unwrap();
+    assert!(a.admin_members().await.is_err());
+    b.remove_member(&cid).await.unwrap();
+    assert_eq!(b.admin_members().await.unwrap().len(), 2);
+    assert!(c.admin_login(password).await.is_err());
+    b.admin_logout().await.unwrap();
+    assert!(b.admin_members().await.is_err());
 }

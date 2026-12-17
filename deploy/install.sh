@@ -67,24 +67,32 @@ build_relay() {
   install -o root -g root -m 0755 "$work/source/target/release/private-chat-relay" "$work/relay.new"
 }
 
-# Only an operator with access to this host can nominate a registered device.
+# Passwords travel only through the hidden terminal prompt and a pipe to the new binary.
+prompt_admin_hash() {
+  set +x
+  local first second
+  IFS= read -r -s -p "New administrator password (12-128 characters): " first </dev/tty || return 1
+  printf '\n' >&2
+  IFS= read -r -s -p "Confirm administrator password: " second </dev/tty || return 1
+  printf '\n' >&2
+  [[ "$first" == "$second" ]] || { printf 'Passwords do not match.\n' >&2; return 1; }
+  printf '%s\n' "$first" | "$work/relay.new" --hash-admin-password
+}
+
 prepare_admin_config() {
-  local id=$1
-  if [[ "$id" != off ]]; then
-    python3 - "$DATA_DIR/relay.sqlite" "$id" <<'PY' || return 1
-import sqlite3, sys, uuid
-mailbox = sys.argv[2]
-if str(uuid.UUID(mailbox)) != mailbox:
-    sys.exit("Use the exact lowercase device mailbox ID.")
-with sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True) as db:
-    if not db.execute("SELECT 1 FROM mailboxes WHERE id=?", (mailbox,)).fetchone():
-        sys.exit("Administrator device not registered on this relay.")
-PY
-  fi
-  cp -p "$CONFIG_DIR/relay.env" "$work/admin.env"
-  sed -E '/^[[:space:]]*RELAY_ADMIN_MAILBOX_ID[[:space:]]*=/d' "$CONFIG_DIR/relay.env" > "$work/admin.env"
-  if [[ "$id" != off ]]; then
-    printf '\nRELAY_ADMIN_MAILBOX_ID=%s\n' "$id" >> "$work/admin.env"
+  local mode=$1 hash
+  case "$mode" in
+    --admin-password)
+      hash=$(prompt_admin_hash) || fail "Cannot set administrator password."
+      [[ "$hash" == '$argon2id$'* ]] || fail "Unexpected password hash."
+      ;;
+    off) ;;
+    *) fail "Use --admin-password or off." ;;
+  esac
+  sed -E '/^[[:space:]]*RELAY_ADMIN_(MAILBOX_ID|PASSWORD_HASH)[[:space:]]*=/d' \
+    "$CONFIG_DIR/relay.env" > "$work/admin.env"
+  if [[ "$mode" == --admin-password ]]; then
+    printf '\nRELAY_ADMIN_PASSWORD_HASH=%s\n' "$hash" >> "$work/admin.env"
   fi
 }
 
@@ -93,8 +101,8 @@ upgrade_relay() {
   [[ -x "$BIN" && -f "$CONFIG_DIR/relay.env" && -f "$DATA_DIR/relay.sqlite" ]] ||
     fail "Existing installation not found. Run without --upgrade to install."
   systemctl is-active --quiet private-chat-relay || fail "Existing relay is not running."
-  if [[ -n "${1:-}" ]]; then prepare_admin_config "$1"; fi
   build_relay
+  if [[ -n "${1:-}" ]]; then prepare_admin_config "$1"; fi
   backup=$(mktemp -d "$INSTALL_DIR/backup-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXXXX")
   cp -a "$BIN" "$backup/relay"
   cp -a "$CONFIG_DIR/relay.env" "$backup/relay.env"
@@ -179,7 +187,10 @@ setup_https() {
 }
 
 install_relay() {
-  local ip
+  local ip admin_hash=""
+  if [[ "${1:-}" == --admin-password && ( -e "$BIN" || -e "$CONFIG_DIR/relay.env" ) ]]; then
+    fail "For an existing service use --upgrade --admin-password."
+  fi
   if [[ -e "$CADDY_CONFIG" ]] && ! grep -qxF '# Managed by Private Chat' "$CADDY_CONFIG"; then
     fail "Existing Caddy configuration detected. Use --upgrade for an existing relay, or use a dedicated server."
   fi
@@ -192,6 +203,10 @@ install_relay() {
   install -d -o root -g "$SERVICE_USER" -m 0750 "$CONFIG_DIR"
   if [[ ! -x "$BIN" ]]; then
     build_relay
+    if [[ "${1:-}" == --admin-password ]]; then
+      admin_hash=$(prompt_admin_hash) || fail "Cannot set administrator password."
+      [[ "$admin_hash" == '$argon2id$'* ]] || fail "Unexpected password hash."
+    fi
     mv -f "$work/relay.new" "$BIN"
   else
     log "Reusing installed relay. Use --upgrade to update the program."
@@ -199,6 +214,9 @@ install_relay() {
   if [[ ! -e "$CONFIG_DIR/relay.env" ]]; then
     printf 'RELAY_BIND=127.0.0.1:8080\nRELAY_DATA_DIR=%s\nRELAY_MAX_STORAGE_GIB=12\n' \
       "$DATA_DIR" > "$work/relay.env"
+    if [[ -n "$admin_hash" ]]; then
+      printf 'RELAY_ADMIN_PASSWORD_HASH=%s\n' "$admin_hash" >> "$work/relay.env"
+    fi
     install -o root -g "$SERVICE_USER" -m 0640 "$work/relay.env" "$CONFIG_DIR/relay.env"
     log "Open registration: anyone who can reach this server can join and see member names."
   fi
@@ -215,7 +233,9 @@ install_relay() {
 }
 
 main() {
-  [[ "$#" -eq 0 || ( "$#" -le 2 && "${1:-}" == --upgrade ) ]] || fail "Usage: bash install.sh [--upgrade [ADMIN_MAILBOX_ID|off]]"
+  [[ "$#" -eq 0 || ( "$#" -eq 1 && ( "$1" == --upgrade || "$1" == --admin-password ) ) ||
+     ( "$#" -eq 2 && "$1" == --upgrade && ( "$2" == --admin-password || "$2" == off ) ) ]] ||
+    fail "Usage: bash install.sh [--admin-password | --upgrade [--admin-password|off]]"
   [[ $(id -u) == 0 ]] || fail "Run as root."
   [[ $(uname -m) =~ ^(x86_64|aarch64)$ ]] || fail "Expected x86_64 or aarch64."
   [[ -d /run/systemd/system && -r /etc/os-release ]] || fail "A Debian/Ubuntu server with systemd is required."
@@ -235,7 +255,7 @@ main() {
   if [[ "${1:-}" == --upgrade ]]; then
     upgrade_relay "${2:-}"
   else
-    install_relay
+    install_relay "${1:-}"
   fi
 }
 

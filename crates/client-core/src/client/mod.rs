@@ -138,6 +138,7 @@ pub struct Snapshot {
 
 pub struct Client {
     db: Mutex<Connection>,
+    admin_token: tokio::sync::Mutex<Option<String>>,
     dir: PathBuf,
     session: OnceLock<Session>,
     sync: tokio::sync::Mutex<()>,
@@ -156,12 +157,42 @@ pub struct AdminMember {
 }
 
 impl Client {
+    pub async fn admin_login(&self, password: &str) -> Result<u64> {
+        let me = self.session()?;
+        let mut slot = self.admin_token.lock().await;
+        *slot = None;
+        let grant = me.relay.admin_login(&me.account.mailbox, password).await?;
+        *slot = Some(grant.token);
+        Ok(grant.expires_in.min(900))
+    }
+
+    pub async fn admin_logout(&self) -> Result<()> {
+        let me = self.session()?;
+        let token = self.admin_token.lock().await.take();
+        if let Some(token) = token {
+            me.relay.admin_logout(&me.account.mailbox, &token).await?;
+        }
+        Ok(())
+    }
+
+    async fn admin_token(&self) -> Result<String> {
+        self.admin_token
+            .lock()
+            .await
+            .clone()
+            .ok_or(Error::Input("请重新登录服务器管理"))
+    }
+
     pub async fn admin_members(&self) -> Result<Vec<AdminMember>> {
         let me = self.session()?;
+        let token = self.admin_token().await?;
         let mut members = Vec::new();
         let mut after = String::new();
         loop {
-            let page = me.relay.admin_members(&me.account.mailbox, &after).await?;
+            let page = me
+                .relay
+                .admin_members(&me.account.mailbox, &token, &after)
+                .await?;
             let last = page.len() < 100;
             for member in page {
                 if member.mailbox_id <= after || Uuid::parse_str(&member.mailbox_id).is_err() {
@@ -181,7 +212,10 @@ impl Client {
         if id == me.account.mailbox.mailbox_id {
             return Err(Error::Input("不能移除管理员自己"));
         }
-        Ok(me.relay.remove_member(&me.account.mailbox, id).await?)
+        Ok(me
+            .relay
+            .remove_member(&me.account.mailbox, &self.admin_token().await?, id)
+            .await?)
     }
 
     pub fn open(dir: impl AsRef<Path>) -> Result<Self> {
@@ -234,6 +268,7 @@ impl Client {
         }
         Ok(Self {
             db: Mutex::new(db),
+            admin_token: tokio::sync::Mutex::new(None),
             dir,
             session,
             sync: Default::default(),

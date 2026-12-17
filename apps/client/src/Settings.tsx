@@ -81,7 +81,7 @@ export function Settings({ snapshot, avatar, history, back, customize, plugins, 
         </button> : <button className="primary-button" onClick={connect}>连接</button>}
       </div>
       {snapshot.mailboxId && <button className="settings-row" onClick={admin}>
-        <ShieldCheck size={20}/><span>服务器管理<small>管理员查看和移除成员设备</small></span><ChevronRight size={18}/>
+        <ShieldCheck size={20}/><span>服务器管理<small>用管理密码登录，查看和移除成员</small></span><ChevronRight size={18}/>
       </button>}
     </section>
     <h2>导出聊天记录</h2>

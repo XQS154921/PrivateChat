@@ -50,12 +50,33 @@ async fn get_snapshot(runtime: Runtime<'_>) -> Reply<Snapshot> {
 }
 fn admin_error(err: Error) -> String {
     match err {
-        Error::Network(RelayError::HttpStatus(403)) => {
-            "此设备不是服务器管理员，请让服务器所有者授权本机设备邮箱 ID".into()
+        Error::Network(RelayError::HttpStatus(403)) => "管理员登录已过期，请重新登录".into(),
+        Error::Network(RelayError::HttpStatus(503)) => {
+            "服务器尚未设置管理密码，请联系服务器所有者".into()
         }
         Error::Network(RelayError::HttpStatus(401)) => "设备身份已失效，请联系服务器管理员".into(),
         other => explain(other),
     }
+}
+
+#[tauri::command]
+async fn admin_login(runtime: Runtime<'_>, password: String) -> Reply<u64> {
+    runtime
+        .admin_login(&password)
+        .await
+        .map_err(|err| match err {
+            Error::Network(RelayError::HttpStatus(403)) => "管理密码不正确".into(),
+            Error::Network(RelayError::HttpStatus(429)) => "登录次数过多，请稍后再试".into(),
+            Error::Network(RelayError::HttpStatus(404 | 405)) => {
+                "请先将中继升级到支持密码登录的版本".into()
+            }
+            other => admin_error(other),
+        })
+}
+
+#[tauri::command]
+async fn admin_logout(runtime: Runtime<'_>) -> Reply<()> {
+    runtime.admin_logout().await.map_err(admin_error)
 }
 
 #[tauri::command]
@@ -507,6 +528,8 @@ pub fn run() {
             assistant::configure_ai,
             assistant::ask_ai,
             assistant::clear_ai,
+            admin_login,
+            admin_logout,
             admin_members,
             remove_member,
             recall_text,
