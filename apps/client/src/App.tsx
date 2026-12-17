@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState, type FormEvent } from "react";
 import { onBackButtonPress } from "@tauri-apps/api/app";
-import { ArrowLeft, Check, Palette, Clipboard, KeyRound, LockKeyhole, MessageCircle, MessageSquareMore, RefreshCw, Server, Settings2, ShieldAlert, ShieldCheck, UserPlus, X } from "lucide-react";
+import { ArrowLeft, Check, Ellipsis, UserRound, Search, Palette, Clipboard, KeyRound, LockKeyhole, MessageCircle, MessageSquareMore, RefreshCw, Server, Settings2, ShieldAlert, ShieldCheck, UserPlus, X } from "lucide-react";
 import type { Action } from "./AttachmentCard";
 import { AttachmentDialog, type AttachmentDialogHandle, type AttachmentMode } from "./AttachmentDialog";
 import { Conversation } from "./Conversation";
@@ -12,16 +12,21 @@ import { useAppPresence, useInboxPolling } from "./useInboxPolling";
 import { call, empty, friendly, preview, type FileView, type Snapshot } from "./api";
 import { avatarTone, initial as first } from "./avatar";
 import { demoSnapshot, demoThreads } from "./demo";
-import { Settings, useChatExport } from "./Settings";
+import { Settings } from "./Settings";
+import { ChatTools, useChatExport } from "./ChatTools";
+import { Profile } from "./Profile";
+import { PictureViewer } from "./Picture";
 import { useMembers, type ServerMember } from "./Members";
 import { useAppearance } from "./appearance/preferences";
 import { AppearancePanel } from "./appearance/AppearancePanel";
 import "./styles.css";
 import "./appearance/appearance.css";
 import "./settings.css";
+import "./conversationTools.css";
 
-const titles = { connect: "连接自建服务器", contact: "添加联系人", device: "设置", appearance: "个性化", verify: "核验设备身份", revoke: "撤销文件", image: "查看图片" };
+const titles = { connect: "连接自建服务器", contact: "添加联系人", device: "设置", profile: "个人资料", appearance: "个性化", verify: "核验设备身份", revoke: "撤销文件", image: "查看图片" };
 type Modal = keyof typeof titles;
+const noMessages: typeof demoThreads[string] = [];
 
 function App() {
   const [snapshot, setSnapshot] = useState(preview ? demoSnapshot : empty);
@@ -30,6 +35,8 @@ function App() {
   const [notice, setNotice] = useState("");
   const appearance = useAppearance();
   const historyExport = useChatExport();
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const toolsRef = useRef<HTMLElement>(null);
   const [modal, setModal] = useState<Modal | null>(null);
   const [peer, setPeer] = useState(preview ? demoSnapshot.contacts[0].mailboxId : "");
   const [query, setQuery] = useState("");
@@ -57,7 +64,7 @@ function App() {
   const active = snapshot.contacts.find(c => c.mailboxId === peer);
   const draft = drafts[peer] ?? "";
   const configured = !!snapshot.mailboxId;
-  const directory = useMembers(configured && visible, view === "contacts");
+  const directory = useMembers(configured && visible, view === "contacts", snapshot.displayName);
   const fromSettings = useRef(false);
   const open = (next: Modal | null) => {
     setError("");
@@ -68,7 +75,8 @@ function App() {
     if (next === "contact" || next === null) setInvite("");
   };
   const dismissModal = () => {
-    const goToSettings = modal === "appearance" || (modal === "connect" && fromSettings.current);
+    if (!modal && toolsOpen) { setToolsOpen(false); return; }
+    const goToSettings = modal === "profile" || modal === "appearance" || (modal === "connect" && fromSettings.current);
     open(goToSettings ? "device" : null);
   };
   const failed = useCallback((e: unknown) => setError(friendly(e)), []);
@@ -88,11 +96,11 @@ function App() {
     returnToList();
   }
 
-  const canNavigateBack = !!(pluginEntry || attachmentMode || modal || mobileOpen || query || view !== "messages");
+  const canNavigateBack = !!(pluginEntry || attachmentMode || modal || toolsOpen || mobileOpen || query || view !== "messages");
   const navigateBack = useEffectEvent(() => {
     if (pluginEntry) pluginCenter.current?.back();
     else if (attachmentMode) attachmentDialog.current?.close();
-    else if (modal) dismissModal();
+    else if (modal || toolsOpen) dismissModal();
     else if (mobileOpen) returnToList();
     else if (query) setQuery("");
     else if (view !== "messages") selectView("messages");
@@ -135,10 +143,11 @@ function App() {
     return () => clearTimeout(timer);
   }, [notice]);
   useEffect(() => {
-    if (!modal || pluginEntry) return;
-    const dialog = dialogRef.current!;
+    if ((!modal && !toolsOpen) || pluginEntry) return;
+    const dialog = modal ? dialogRef.current : toolsRef.current;
+    if (!dialog) return;
     const last = document.activeElement as HTMLElement;
-    const controls = () => [...dialog.querySelectorAll<HTMLElement>("button:enabled,input:enabled:not([hidden]),textarea:enabled,a[href],summary")].filter(el => el.getClientRects().length);
+    const controls = () => [...dialog.querySelectorAll<HTMLElement>("button:enabled,input:enabled:not([hidden]),textarea:enabled,select:enabled,a[href],summary")].filter(el => el.getClientRects().length);
     controls()[0]?.focus();
     function key(e: KeyboardEvent) {
       if (e.key === "Escape") dismissModal();
@@ -150,7 +159,7 @@ function App() {
     }
     document.addEventListener("keydown", key);
     return () => { document.removeEventListener("keydown", key); last?.focus(); };
-  }, [modal, pluginEntry]);
+  }, [modal, pluginEntry, toolsOpen]);
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (busy) return;
@@ -227,13 +236,25 @@ function App() {
     if (action === "revoke") { setRemoval(file); open("revoke"); return; }
     if (action === "transfer") { await transfer(file.id); return; }
     try {
-      if (action === "preview_image") { setPicture(await call<string>(action, { id: file.id })); open("image"); }
+      if (action === "preview_image") { setPicture(await call<string>(action, { id: file.id, thumbnail: false })); open("image"); }
       if (action === "pause") { await call(action, { id: file.id }); setNotice("当前分块结束后暂停"); }
       if (action === "export_file" && await call<boolean>(action, { id: file.id })) setNotice("已另存到所选位置");
     } catch (e) { failed(e); }
   }
-  const device = () => open(configured || preview ? "device" : "connect");
-  const add = () => open(configured || preview ? "contact" : "connect");
+  const device = () => open("device");
+  async function saveProfile(displayName: string, avatar: string) {
+    if (displayName !== snapshot.displayName) {
+      if (preview) setSnapshot(current => ({ ...current, displayName }));
+      else {
+        await call("update_profile", { displayName });
+        await refresh(false);
+      }
+    }
+    if (avatar !== appearance.value.avatar) appearance.saveAvatar(avatar);
+    open("device");
+    setNotice("个人资料已保存");
+  }
+  const add = () => open(configured || preview ? "contact" : "device");
   const copy = async () => {
     try { await navigator.clipboard.writeText(invite); setNotice("已复制我的地址卡"); }
     catch { setNotice("请长按或选中地址卡手动复制"); }
@@ -259,8 +280,8 @@ function App() {
   }
   if (loading) return <main className="loading-screen"><MessageCircle size={22} />正在打开本机空间…</main>;
   return <div className={`app-shell${mobileOpen ? " mobile-chat-open" : ""}`}>
-    <InboxSidebar directory={directory} busy={busy} onAddMember={addMember} snapshot={snapshot} peer={peer} query={query} view={view} offline={offline}
-      onSelectView={selectView} onSearch={setQuery} onOpenChat={changePeer} avatar={appearance.value.avatar} onDevice={() => open("device")} onServer={device} onAdd={add} onPlugins={() => setPluginEntry("manage")}
+    <InboxSidebar directory={directory} busy={busy} onAddMember={addMember} snapshot={snapshot} peer={peer} query={query} view={view}
+      onSelectView={selectView} onSearch={setQuery} onOpenChat={changePeer} avatar={appearance.value.avatar} onDevice={device} onAdd={add} onPlugins={() => setPluginEntry("manage")}
       onRequest={(id, accept) => void handleContactRequest(id, accept)}/>
     <main className="main-panel">
       <header className="topbar">
@@ -286,6 +307,8 @@ function App() {
             title={active && !preview ? "查看安全码" : "本机设置"} onClick={() => active && !preview ? open("verify") : device()}>
             {active && !preview ? <ShieldCheck size={21} aria-hidden="true"/> : <Settings2 size={21} aria-hidden="true"/>}
           </button>
+          {active && <button className="icon-button chat-more" aria-label="更多聊天功能" title="查找聊天记录、文件和导出"
+            onClick={() => { setError(""); setToolsOpen(true); }}><Ellipsis size={22}/></button>}
         </div>
       </header>
       {active && !active.verified && <div className="security-strip">
@@ -294,7 +317,7 @@ function App() {
         <button className="secondary-button" onClick={() => open("verify")}>核验</button>
       </div>}
       {active ? <Conversation key={peer} active={active} revision={revision}
-        localName={snapshot.displayName ?? "我"} avatar={appearance.value.avatar} foreground={foreground && !modal && !attachmentMode && !pluginEntry}
+        localName={snapshot.displayName ?? "我"} avatar={appearance.value.avatar} foreground={foreground && !modal && !toolsOpen && !attachmentMode && !pluginEntry}
         jump={jumps[peer] ?? 0} demoMessages={demoMessages[peer] ?? []}
         working={working} sending={sending} act={act} retry={retry} verify={() => open("verify")}
         refreshUnread={refreshUnread} failed={failed}/> :
@@ -305,7 +328,7 @@ function App() {
             <p>{configured ? "从左侧打开一个会话，或交换地址卡添加联系人。" : "连接自己的中继，和朋友交换设备地址卡。聊天记录只保存在本机。"}</p>
             <button className="primary-button" onClick={add}>
               {configured ? <UserPlus size={17} aria-hidden="true"/> : <Server size={17} aria-hidden="true"/>}
-              {configured ? "添加联系人" : "连接自建服务器"}
+              {configured ? "添加联系人" : "前往设置连接服务器"}
             </button>
             <small>测试版尚未经过独立安全审计，请勿传输高敏感资料。</small>
           </div>
@@ -318,25 +341,38 @@ function App() {
       onAction={applyPluginAction} onClose={() => setPluginEntry(null)}/>}
     {attachmentMode && <AttachmentDialog ref={attachmentDialog} mode={attachmentMode} peer={peer} contacts={snapshot.contacts}
       onClose={() => setAttachmentMode(null)} onEnqueued={queueAttachment}/>}
+    {toolsOpen && active && <div className="modal-backdrop" style={modal ? { display: "none" } : undefined}
+      onMouseDown={e => { if (e.target === e.currentTarget) dismissModal(); }}>
+      <section ref={toolsRef} className="dialog tools-dialog" role="dialog" aria-modal="true" aria-labelledby="history-title">
+        <div className="dialog-head">
+          <div className="dialog-icon"><Search size={19}/></div>
+          <div><h2 id="history-title">{active.displayName}</h2><p>当前会话 · 本机记录</p></div>
+          <button className="icon-button dialog-close" aria-label="关闭" onClick={dismissModal}><X size={18}/></button>
+        </div>
+        <ChatTools key={peer} contact={active} history={historyExport} demo={demoMessages[peer] ?? noMessages} revision={revision} working={working} act={act}/>
+      </section>
+    </div>}
     {modal === "device" && <section ref={dialogRef} className="settings-page" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
       <Settings snapshot={snapshot} avatar={appearance.value.avatar} history={historyExport} back={dismissModal}
+        offline={offline} refresh={() => void refreshInbox()} refreshing={refreshing} edit={() => open("profile")}
         customize={() => open("appearance")} plugins={() => setPluginEntry("manage")} connect={() => open("connect")}/>
     </section>}
     {modal && modal !== "device" && <div className="modal-backdrop" role="presentation" onMouseDown={e => {if(e.target===e.currentTarget)dismissModal()}}>
-      <section key={modal} ref={dialogRef} className={modal === "appearance" ? "dialog appearance-dialog" : "dialog"} role="dialog" aria-modal="true" aria-labelledby="dialog-title">
+      <section key={modal} ref={dialogRef} className={modal === "appearance" ? "dialog appearance-dialog" : modal === "image" ? "dialog picture-dialog" : "dialog"} role="dialog" aria-modal="true" aria-labelledby="dialog-title">
         <div className="dialog-head">
           <div className="dialog-icon">
-            {modal === "appearance" ? <Palette size={19}/> : modal === "connect" ? <Server size={19}/> : <KeyRound size={19}/>}
+            {modal === "profile" ? <UserRound size={19}/> : modal === "appearance" ? <Palette size={19}/> : modal === "connect" ? <Server size={19}/> : <KeyRound size={19}/>}
           </div>
           <div>
             <h2 id="dialog-title">{titles[modal]}</h2>
-            <p>{modal === "appearance" ? "头像和外观仅本机可见" :
+            <p>{modal === "profile" ? "修改本机昵称和头像" : modal === "appearance" ? "头像和外观仅本机可见" :
               modal === "connect" ? "创建仅属于此设备的独立身份" :
               modal === "contact" ? "与对方交换设备地址卡" :
               modal === "verify" ? "请逐字核对，差一个字符都不要接受" : "数据只在本机和你指定的设备间传递"}</p>
           </div>
           <button className="icon-button dialog-close" aria-label="关闭" onClick={dismissModal}><X size={18}/></button>
         </div>
+        {modal === "profile" && <Profile name={snapshot.displayName ?? ""} avatar={appearance.value.avatar} save={saveProfile} close={dismissModal}/>}
         {modal === "appearance" && <AppearancePanel name={snapshot.displayName ?? "设"} preferences={appearance} onClose={dismissModal}/>}
         {(modal === "connect" || modal === "contact") && <form className="dialog-form" onSubmit={submit} key={modal}>
           {modal === "connect" ? <>
@@ -355,10 +391,10 @@ function App() {
         </form>}
         {modal === "verify" && active && <form className="dialog-form" onSubmit={submit}><div className="verify-device"><strong>{active.displayName}</strong><span>{active.verified ? "本机已确认此设备" : "未核验，不要向对方发送内容"}</span></div><div className="safety-code" aria-label="需要人工核对的安全码">{active.code.split(" ").map((chunk,i)=><span key={i}>{chunk}</span>)}</div><p className="field-help">安全码由双方的公开设备密钥与中继地址生成。请双方独立查看，再通过另一个可信渠道核对。</p>{active.verified ? <div className="inline-caution"><ShieldCheck size={15}/>已核验。若设备密钥变化，请重新核对；密钥轮换暂不支持。</div> : <label><span className="checkbox-row"><input type="checkbox" required/>我已与对方逐字核对全部安全码，并确认完全一致</span></label>}{error && <p className="form-error">{error}</p>}<div className="dialog-actions"><button type="button" className="secondary-button" onClick={() => {void navigator.clipboard?.writeText(active.code).then(()=>setNotice("安全码已复制"),()=>setNotice("复制失败，请手动选择"))}}><Clipboard size={15}/>复制安全码</button><button className="primary-button" disabled={busy || active.verified}>{busy ? "正在核验…" : active.verified ? "已核验" : "确认并允许加密通信"}</button></div></form>}
         {modal === "revoke" && removal && <form className="dialog-form" onSubmit={submit}><div className="inline-caution"><ShieldAlert size={18}/>撤销后，所有尚未完成的收件人都将无法再下载服务器上的密文。已经保存到收件人设备的副本无法远程删除。</div>{error && <p className="form-error">{error}</p>}<div className="dialog-actions"><button type="button" className="secondary-button" onClick={() => open(null)}>保留文件</button><button className="danger-button" disabled={busy}>{busy ? "撤销中…" : "立即撤销并删除中继副本"}</button></div></form>}
-        {modal === "image" && <div className="image-viewer"><img src={picture} alt="已完成身份认证的本地图片"/></div>}
+        {modal === "image" && <PictureViewer src={picture}/>}
       </section>
     </div>}
-    {error && !modal && <div className="error-toast" role="alert"><ShieldAlert size={17}/><span>{error}</span><button aria-label="关闭错误提示" onClick={() => setError("")}><X size={15}/></button></div>}
+    {error && (!modal || modal === "device") && <div className="error-toast" role="alert"><ShieldAlert size={17}/><span>{error}</span><button aria-label="关闭错误提示" onClick={() => setError("")}><X size={15}/></button></div>}
     {notice && <div className="toast" role="status"><Check size={15}/><span>{notice}</span></div>}
   </div>;
 }

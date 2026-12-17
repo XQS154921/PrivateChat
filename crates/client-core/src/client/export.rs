@@ -40,20 +40,34 @@ fn archive_error(_: zip::result::ZipError) -> Error {
 }
 
 impl Client {
-    pub fn has_messages(&self) -> Result<bool> {
-        Ok(self
-            .db()?
-            .query_row("SELECT EXISTS(SELECT 1 FROM messages)", [], |r| r.get(0))?)
+    pub fn has_messages(&self, peer: &str) -> Result<bool> {
+        Ok(self.db()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE peer=?)",
+            [peer],
+            |r| r.get(0),
+        )?)
     }
 
     // A separate WAL reader keeps the export consistent without holding the inbox mutex.
-    pub fn export_chats(&self, output: impl Write, include_files: bool) -> Result<ExportSummary> {
+    pub fn export_chat(
+        &self,
+        peer: &str,
+        output: impl Write,
+        include_files: bool,
+    ) -> Result<ExportSummary> {
         let mut db = Connection::open_with_flags(
             self.dir.join("private-chat.sqlite"),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )?;
         let snapshot = db.transaction()?;
-        let mut result = ExportSummary::default();
+        let label: String = snapshot.query_row(
+            "SELECT label FROM contacts WHERE peer=? AND EXISTS(SELECT 1 FROM messages WHERE peer=contacts.peer)",
+            [peer], |row| row.get(0)).optional()?.ok_or(Error::Input("该会话没有可导出的消息"))?;
+        let label = escape(&label);
+        let mut result = ExportSummary {
+            chats: 1,
+            ..Default::default()
+        };
         let mut zip = ZipWriter::new_stream(output);
         let options =
             SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
@@ -61,9 +75,9 @@ impl Client {
         if include_files {
             let mut files = snapshot.prepare(
                 "SELECT f.id,m.seq,m.body,f.descriptor FROM files f JOIN messages m ON m.file=f.id
-                 WHERE f.outgoing=0 AND f.state IN ('received','saved') ORDER BY m.seq",
+                 WHERE m.peer=? AND f.outgoing=0 AND f.state IN ('received','saved') ORDER BY m.seq",
             )?;
-            let mut rows = files.query([])?;
+            let mut rows = files.query([peer])?;
             while let Some(row) = rows.next()? {
                 let id: String = row.get(0)?;
                 if exported.contains_key(&id) || Uuid::parse_str(&id).is_err() {
@@ -109,82 +123,65 @@ impl Client {
             }
         }
         result.files = exported.len();
-        let mut index = Vec::new();
-        header(&mut index, "聊天记录")?;
-        writeln!(index, "<p>按本机时间显示，附件位于 files 文件夹。</p><ul>")?;
-        let mut peers = snapshot.prepare("SELECT peer,label FROM contacts WHERE EXISTS(SELECT 1 FROM messages WHERE messages.peer=contacts.peer) ORDER BY label,peer")?;
-        let mut chats = peers.query([])?;
+        zip.start_file("index.html", options)
+            .map_err(archive_error)?;
+        header(&mut zip, &label)?;
+        writeln!(zip, "<p>按本机时间显示，附件位于 files 文件夹。</p>")?;
         let mut query = snapshot.prepare(
             "SELECT mine,body,datetime(at,'unixepoch','localtime'),m.file,coalesce(f.state,m.state),m.expires
              FROM messages m LEFT JOIN files f ON m.file=f.id WHERE peer=? ORDER BY seq")?;
         let now = now();
-        while let Some(chat) = chats.next()? {
-            let peer: String = chat.get(0)?;
-            let label = escape(&chat.get::<_, String>(1)?);
-            result.chats += 1;
-            let page = format!("chats/{}.html", result.chats);
-            zip.start_file(&page, options).map_err(archive_error)?;
-            header(&mut zip, &label)?;
-            writeln!(zip, r#"<a href="../index.html">全部会话</a>"#)?;
-            let mut messages = query.query([peer])?;
-            let mut count = 0;
-            while let Some(row) = messages.next()? {
-                count += 1;
-                let mine: bool = row.get(0)?;
-                let (class, from) = if mine {
-                    ("mine", "我")
-                } else {
-                    ("peer", label.as_str())
-                };
-                let body = escape(&row.get::<_, String>(1)?);
-                let date: String = row.get(2)?;
-                let state: String = row.get(4)?;
-                let status = match state.as_str() {
-                    "queued" | "staged" if row.get::<_, i64>(5)? <= now => " · 已过期",
-                    "queued" | "staged" => " · 未发送",
-                    "revoked" => " · 已撤销",
-                    "gone" | "expired" => " · 已失效",
-                    _ => "",
-                };
-                writeln!(
-                    zip,
-                    "<article class='{class}'><small>{from} · {date}{status}</small>"
-                )?;
-                if let Some(id) = row.get::<_, Option<String>>(3)? {
-                    if let Some(entry) = exported.get(&id) {
-                        writeln!(
-                            zip,
-                            "<p>附件 · <a download href='../{entry}'>{body}</a></p>"
-                        )?;
-                    } else {
-                        result.skipped += 1;
-                        let reason = if !include_files {
-                            "未选择导出附件"
-                        } else if mine {
-                            "发送端不保留原件"
-                        } else if matches!(state.as_str(), "received" | "saved") {
-                            "本机文件缺失或不完整"
-                        } else {
-                            "未完整接收"
-                        };
-                        writeln!(zip, "<p>附件 · {body}</p><small>{reason}</small>")?;
-                    }
-                } else {
-                    writeln!(zip, "<p>{body}</p>")?;
-                }
-                writeln!(zip, "</article>")?;
-            }
-            writeln!(zip, "</body></html>")?;
-            result.messages += count;
+        let mut messages = query.query([peer])?;
+        let mut count = 0;
+        while let Some(row) = messages.next()? {
+            count += 1;
+            let mine: bool = row.get(0)?;
+            let (class, from) = if mine {
+                ("mine", "我")
+            } else {
+                ("peer", label.as_str())
+            };
+            let body = escape(&row.get::<_, String>(1)?);
+            let date: String = row.get(2)?;
+            let state: String = row.get(4)?;
+            let status = match state.as_str() {
+                "queued" | "staged" if row.get::<_, i64>(5)? <= now => " · 已过期",
+                "queued" | "staged" => " · 未发送",
+                "revoked" => " · 已撤销",
+                "gone" | "expired" => " · 已失效",
+                _ => "",
+            };
             writeln!(
-                index,
-                "<li><a href='{page}'>{label}</a> · {count} 条消息</li>"
+                zip,
+                "<article class='{class}'><small>{from} · {date}{status}</small>"
             )?;
+            if let Some(id) = row.get::<_, Option<String>>(3)? {
+                if let Some(entry) = exported.get(&id) {
+                    writeln!(zip, "<p>附件 · <a download href='{entry}'>{body}</a></p>")?;
+                } else {
+                    result.skipped += 1;
+                    let reason = if !include_files {
+                        "未选择导出附件"
+                    } else if mine {
+                        "发送端不保留原件"
+                    } else if matches!(state.as_str(), "received" | "saved") {
+                        "本机文件缺失或不完整"
+                    } else {
+                        "未完整接收"
+                    };
+                    writeln!(zip, "<p>附件 · {body}</p><small>{reason}</small>")?;
+                }
+            } else {
+                writeln!(zip, "<p>{body}</p>")?;
+            }
+            writeln!(zip, "</article>")?;
         }
-        writeln!(index, "</ul><p>共 {} 个会话，{} 条消息，{} 个附件。另有 {} 条附件消息仅保留文件名。</p></body></html>", result.chats,result.messages,result.files,result.skipped)?;
-        zip.start_file("index.html", options)
-            .map_err(archive_error)?;
-        zip.write_all(&index)?;
+        result.messages = count;
+        writeln!(
+            zip,
+            "<p>共 {} 条消息，{} 个附件。另有 {} 条附件消息仅保留文件名。</p></body></html>",
+            result.messages, result.files, result.skipped
+        )?;
         zip.finish().map_err(archive_error)?;
         Ok(result)
     }

@@ -1,33 +1,36 @@
-import { useState } from "react";
-import { Archive, ArrowLeft, ChevronRight, ExternalLink, Github, Palette, Puzzle, Server } from "lucide-react";
+import { useEffect, useState } from "react";
+import { ArrowLeft, Bell, ChevronRight, ExternalLink, Github, Palette, Puzzle, Server } from "lucide-react";
 import { call, friendly, preview, type Snapshot } from "./api";
 import { initial } from "./avatar";
+import { ExportChat, type useChatExport } from "./ChatTools";
 import { version } from "../package.json";
 
 const project = "https://github.com/XQS154921/PrivateChat";
-type Summary = { chats: number; messages: number; files: number; skipped: number };
-
-export function useChatExport() {
-  const [includeFiles, setFiles] = useState(true);
-  const [running, setRunning] = useState(false);
-  const [report, setReport] = useState("");
-  const [error, setError] = useState("");
-  async function save() {
-    if (running) return;
-    setRunning(true);
-    setReport("");
-    setError("");
-    try {
-      const result = await call<Summary | null>("export_chats", { includeFiles });
-      if (result) setReport(`已导出 ${result.chats} 个会话、${result.messages} 条消息和 ${result.files} 个附件。` +
-        (result.skipped ? `另有 ${result.skipped} 条附件消息仅保留文件名。` : "") + "解压后打开 index.html 阅读。");
-    } catch (e) { setError(friendly(e)); }
-    finally { setRunning(false); }
-  }
-  return { includeFiles, setFiles, save, running, report, error };
+function NotificationSettings() {
+  const [status, setStatus] = useState("正在检查权限…");
+  useEffect(() => {
+    let live = true;
+    function check() {
+      if (document.hidden) return;
+      void call<boolean>("message_notifications", { openSettings: false })
+        .then(enabled => { if (live) setStatus(enabled ? "已开启 · 点击调整声音和横幅" : "已关闭 · 点击允许通知"); })
+        .catch(() => { if (live) setStatus("查看系统通知权限"); });
+    }
+    check();
+    window.addEventListener("focus", check);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      live = false;
+      window.removeEventListener("focus", check);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, []);
+  return <button className="settings-row" onClick={() => {
+    void call("message_notifications", { openSettings: true }).catch(e => setStatus(friendly(e)));
+  }}><Bell size={20}/><span>消息通知<small>{status}</small></span><ChevronRight size={18}/></button>;
 }
 
-export function Settings({ snapshot, avatar, history, back, customize, plugins, connect }: {
+export function Settings({ snapshot, avatar, history, back, customize, plugins, connect, edit, offline, refresh, refreshing }: {
   snapshot: Snapshot;
   avatar: string;
   history: ReturnType<typeof useChatExport>;
@@ -35,7 +38,13 @@ export function Settings({ snapshot, avatar, history, back, customize, plugins, 
   customize: () => void;
   plugins: () => void;
   connect: () => void;
+  edit: () => void;
+  offline: boolean;
+  refresh: () => void;
+  refreshing: boolean;
 }) {
+  const [selected, setSelected] = useState("");
+  const contact = snapshot.contacts.find(c => c.mailboxId === selected);
   const [error, setError] = useState("");
   return <div className="settings-content">
     <header>
@@ -43,28 +52,40 @@ export function Settings({ snapshot, avatar, history, back, customize, plugins, 
       <h1 id="dialog-title">设置</h1>
     </header>
     <section className="settings-group">
-      <div className="settings-identity">
+      <button className="settings-identity" onClick={snapshot.mailboxId ? edit : connect}>
         <span className="profile-avatar">{avatar ? <img src={avatar} alt="我的头像"/> : initial(snapshot.displayName ?? "我")}</span>
-        <div><strong>{snapshot.displayName ?? "本机设备"}</strong><small>{snapshot.relayUrl ?? "尚未连接服务器"}</small></div>
-        {!snapshot.mailboxId && <button className="primary-button" onClick={connect}>连接</button>}
-      </div>
+        <span><strong>{snapshot.displayName ?? "本机设备"}</strong><small>{snapshot.mailboxId ? "编辑个人资料" : "连接服务器后创建个人资料"}</small></span>
+        <ChevronRight size={18}/>
+      </button>
       <button className="settings-row appearance-entry" onClick={customize}>
         <Palette size={20}/><span>个性化<small>头像、外观、主题色与聊天背景</small></span><ChevronRight size={18}/>
       </button>
+      {!preview && /Android/i.test(navigator.userAgent) && <NotificationSettings/>}
       <button className="settings-row" onClick={plugins}>
         <Puzzle size={20}/><span>插件管理<small>导入模板，管理聊天工具</small></span><ChevronRight size={18}/>
       </button>
     </section>
-    <h2>聊天记录</h2>
-    <section className="settings-group settings-export">
-      <label><input type="checkbox" checked={history.includeFiles} disabled={history.running}
-        onChange={e => history.setFiles(e.target.checked)}/>包含本机已完整接收的附件</label>
-      <p>全部会话将保存为未加密的 ZIP 文件，请妥善保管。未下载的附件和发送端已清理的文件仅保留文件名。</p>
-      <button className="primary-button" disabled={history.running} onClick={history.save}>
-        <Archive size={17}/>{history.running ? "正在导出…" : "导出全部聊天记录"}
-      </button>
-      {history.report && <p role="status">{history.report}</p>}
-      {history.error && <p role="alert">{history.error}</p>}
+    <h2>中继服务器</h2>
+    <section className="settings-group">
+      <div className="settings-row"><Server size={20}/>
+        <span>{snapshot.mailboxId ? (offline ? "连接中断 · 正在重试" : "已配置") : "尚未连接"}
+          <small>{snapshot.relayUrl ?? "首次连接需要填写服务器地址"}</small>
+          {snapshot.mailboxId && <small>此设备身份已绑定该中继</small>}
+          {snapshot.pending > 0 && <small>{snapshot.pending} 条密文等待核验</small>}
+        </span>
+        {snapshot.mailboxId ? <button className="secondary-button" disabled={refreshing} onClick={refresh}>
+          {refreshing ? "检查中…" : "检查连接"}
+        </button> : <button className="primary-button" onClick={connect}>连接</button>}
+      </div>
+    </section>
+    <h2>导出聊天记录</h2>
+    <section className="settings-group settings-select">
+      <select aria-label="选择要导出的会话" value={selected} onChange={e => setSelected(e.target.value)}
+        disabled={!snapshot.contacts.length || history.running}>
+        <option value="">{snapshot.contacts.length ? "请选择一个会话" : "暂无会话"}</option>
+        {snapshot.contacts.map(c => <option value={c.mailboxId} key={c.mailboxId}>{c.displayName} · {c.mailboxId.slice(0,8)}</option>)}
+      </select>
+      {contact && <ExportChat contact={contact} history={history}/>}
     </section>
     <h2>设备与项目</h2>
     <section className="settings-group">

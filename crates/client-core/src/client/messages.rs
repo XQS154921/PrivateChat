@@ -49,6 +49,30 @@ impl Client {
         before: Option<i64>,
         from: Option<i64>,
     ) -> Result<HistoryPage> {
+        self.query_history(peer, before, from, "", false)
+    }
+
+    pub fn search_history(
+        &self,
+        peer: &str,
+        before: Option<i64>,
+        query: &str,
+        files_only: bool,
+    ) -> Result<HistoryPage> {
+        if query.len() > 1024 {
+            return Err(Error::Input("搜索词过长"));
+        }
+        self.query_history(peer, before, None, query.trim(), files_only)
+    }
+
+    fn query_history(
+        &self,
+        peer: &str,
+        before: Option<i64>,
+        from: Option<i64>,
+        query: &str,
+        files_only: bool,
+    ) -> Result<HistoryPage> {
         const PAGE_SIZE: usize = 60;
         let db = self.db()?;
         // A refresh includes the loaded range and every newer row, even after a large batch.
@@ -59,12 +83,15 @@ impl Client {
         };
         let mut stmt = db.prepare(
             "SELECT seq,mine,body,at,state,file,expires FROM messages
-            WHERE peer=? AND seq<? AND seq>=? ORDER BY seq DESC LIMIT ?",
+            WHERE peer=? AND seq<? AND seq>=? AND (NOT ? OR file IS NOT NULL)
+            AND (?5='' OR instr(lower(body),lower(?5))>0) ORDER BY seq DESC LIMIT ?6",
         )?;
         let mut rows = stmt.query(params![
             peer,
             before.unwrap_or(i64::MAX),
             from.unwrap_or(i64::MIN),
+            files_only,
+            query,
             limit,
         ])?;
         let mut messages = Vec::new();
@@ -103,6 +130,14 @@ impl Client {
             messages,
             has_older,
         })
+    }
+
+    pub fn unread_summary(&self) -> Result<(i64, i64)> {
+        Ok(self.db()?.query_row(
+            "SELECT COUNT(*),coalesce(max(seq),0) FROM messages WHERE unread=1 AND mine=0",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
     }
 
     pub fn mark_read(&self, peer: &str, through: i64) -> Result<()> {

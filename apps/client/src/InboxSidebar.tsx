@@ -1,4 +1,4 @@
-import { ContactRound, MessageSquareMore, Plus, Puzzle, Search, Server, Settings2, UserPlus, UsersRound, X } from "lucide-react";
+import { ContactRound, MessageSquareMore, Plus, Puzzle, Search, Settings2, UserPlus, UsersRound, X } from "lucide-react";
 import { Members, type ServerMember, type useMembers } from "./Members";
 import { avatarTone, initial } from "./avatar";
 import { clock, day, preview, type Snapshot } from "./api";
@@ -13,20 +13,18 @@ type Props = {
   peer: string;
   view: InboxView;
   query: string;
-  offline: boolean;
   onSelectView: (view: InboxView) => void;
   onSearch: (value: string) => void;
   onOpenChat: (peer: string) => void;
   avatar: string;
   onDevice: () => void;
-  onServer: () => void;
   onPlugins: () => void;
   onAdd: () => void;
   onRequest: (peer: string, accept: boolean) => void;
 };
 
 export function InboxSidebar({
-  directory, busy, onAddMember, snapshot, peer, view, query, offline, onSelectView, onSearch, onOpenChat, avatar, onDevice, onServer, onPlugins, onAdd, onRequest,
+  directory, busy, onAddMember, snapshot, peer, view, query, onSelectView, onSearch, onOpenChat, avatar, onDevice, onPlugins, onAdd, onRequest,
 }: Props) {
   const isContacts = view === "contacts";
   const title = isContacts ? "联系人" : "消息";
@@ -36,8 +34,6 @@ export function InboxSidebar({
   const contacts = snapshot.contacts
     .filter(contact => contact.displayName.toLocaleLowerCase().includes(search))
     .sort((a, b) => isContacts ? a.displayName.localeCompare(b.displayName, "zh-CN") : b.time - a.time);
-  const relayStatus = preview ? "交互预览" : offline ? "中继离线" : configured ? "中继已配置" : "尚未连接中继";
-
   return <>
     <nav className="workspace-rail" aria-label="主导航">
       <div className="rail-brand" title="Private Chat"><MessageSquareMore size={24} aria-hidden="true"/></div>
@@ -98,7 +94,7 @@ export function InboxSidebar({
         {!contacts.length && !(isContacts && directory.members.length) && <div className="sidebar-empty">
           <span className="empty-orbit"><UsersRound size={22} aria-hidden="true"/></span>
           <strong>{search ? "没有匹配的联系人" : configured ? "还没有联系人" : "创建本机身份"}</strong>
-          {!search && <button className="text-button" onClick={onAdd}>{configured ? "添加联系人" : "连接自建服务器"}</button>}
+          {!search && <button className="text-button" onClick={onAdd}>{configured ? "添加联系人" : "前往设置连接服务器"}</button>}
         </div>}
         {contacts.map(contact => {
           const selected = peer === contact.mailboxId;
@@ -117,14 +113,6 @@ export function InboxSidebar({
           </button>;
         })}
       </div>
-      <button className="relay-footer" type="button" onClick={onServer} aria-label="服务器设置"
-        title={snapshot.relayUrl ?? "服务器设置"}>
-        <span className="relay-icon"><Server size={17} aria-hidden="true"/></span>
-        <span className="relay-label"><strong>{relayStatus}</strong>
-          {snapshot.pending > 0 && <span>{snapshot.pending} 条密文等待核验</span>}
-        </span>
-        <span className={`relay-dot${configured && !offline ? " ready" : offline ? " offline" : ""}`} aria-hidden="true"/>
-      </button>
     </aside>
   </>;
 }

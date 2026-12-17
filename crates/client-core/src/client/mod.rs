@@ -57,7 +57,7 @@ fn name(input: &str) -> Result<&str> {
 #[derive(Serialize, Deserialize)]
 struct Account {
     origin: String,
-    name: String,
+    name: std::sync::RwLock<String>,
     mailbox: DeviceMailbox,
     identity: Identity,
 }
@@ -77,6 +77,14 @@ impl Session {
             address,
             relay,
         })
+    }
+    fn display_name(&self) -> Result<String> {
+        Ok(self
+            .account
+            .name
+            .read()
+            .map_err(|_| Error::Interrupted)?
+            .clone())
     }
     fn code(&self, other: Address) -> String {
         self.address.safety_code(other, &self.account.origin)
@@ -176,6 +184,9 @@ impl Client {
             2 => (),
             _ => return Err(Error::Input("客户端数据库版本较新，请更新本机应用")),
         }
+        db.execute_batch(
+            "CREATE INDEX IF NOT EXISTS incoming_unread ON messages(seq) WHERE unread=1 AND mine=0",
+        )?;
         let existing: Option<Vec<u8>> = db
             .query_row("SELECT data FROM account", [], |row| row.get(0))
             .optional()?;
@@ -194,6 +205,9 @@ impl Client {
     }
     fn db(&self) -> Result<MutexGuard<'_, Connection>> {
         self.db.lock().map_err(|_| Error::Interrupted)
+    }
+    pub fn is_registered(&self) -> bool {
+        self.session.get().is_some()
     }
     fn session(&self) -> Result<&Session> {
         self.session
@@ -217,7 +231,7 @@ impl Client {
         let mailbox = relay.enroll(token.trim()).await?;
         let session = Session::from_account(Account {
             origin,
-            name,
+            name: name.into(),
             mailbox,
             identity: Identity::generate(),
         })?;
@@ -227,11 +241,33 @@ impl Client {
         )?;
         self.session.set(session).map_err(|_| Error::Interrupted)
     }
+    pub fn update_profile(&self, display: &str) -> Result<()> {
+        let me = self.session()?;
+        let label = name(display)?;
+        let mut db = self.db()?;
+        let mut current = me.account.name.write().map_err(|_| Error::Interrupted)?;
+        let tx = db.transaction()?;
+        // Change only the display name. Identity, bearer tokens and inbox cursor stay intact.
+        let raw: Vec<u8> = tx.query_row("SELECT data FROM account WHERE id=1", [], |r| r.get(0))?;
+        let mut account: Account = serde_json::from_slice(&raw)?;
+        account.name = label.to_owned().into();
+        tx.execute(
+            "UPDATE account SET data=? WHERE id=1",
+            [serde_json::to_vec(&account)?],
+        )?;
+        tx.execute(
+            "UPDATE contact_requests SET label=? WHERE direction='out'",
+            [label],
+        )?;
+        tx.commit()?;
+        *current = label.to_owned();
+        Ok(())
+    }
     pub async fn sync_members(&self, list: bool) -> Result<Vec<ServerMember>> {
         let me = self.session()?;
         let account = &me.account;
         me.relay
-            .heartbeat(&account.mailbox, &account.name, me.address.public_key)
+            .heartbeat(&account.mailbox, &me.display_name()?, me.address.public_key)
             .await?;
         let mut members = Vec::new();
         if !list {
@@ -282,7 +318,7 @@ impl Client {
             B64.encode(serde_json::to_vec(&Card {
                 version: 2,
                 origin: me.account.origin.clone(),
-                name: me.account.name.clone(),
+                name: me.display_name()?,
                 address: me.address
             })?)
         ))
@@ -318,7 +354,7 @@ impl Client {
         }
         self.db()?.execute(
             "INSERT INTO contact_requests(peer,label,public,direction,created_at) VALUES(?,?,?,'out',?) ON CONFLICT(peer) DO UPDATE SET label=excluded.label,public=excluded.public,direction='out',created_at=excluded.created_at",
-            params![id, me.account.name, card.address.public_key.as_slice(), now()],
+            params![id, me.display_name()?, card.address.public_key.as_slice(), now()],
         )?;
         Ok(id)
     }
@@ -421,7 +457,7 @@ impl Client {
         }
         Ok(Snapshot {
             relay_url: Some(me.account.origin.clone()),
-            display_name: Some(me.account.name.clone()),
+            display_name: Some(me.display_name()?),
             mailbox_id: Some(me.account.mailbox.mailbox_id.clone()),
             contacts,
             requests,

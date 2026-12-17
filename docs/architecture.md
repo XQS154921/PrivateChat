@@ -31,7 +31,7 @@ Group conversations or group membership/key updates; Double Ratchet/MLS or forwa
                     ├─ shared Rust client core ─ HTTPS polling ─ self-hosted relay
     Android Tauri ──┘
 
-The relay uses SQLite for mailbox metadata/ciphertext queues and disk for encrypted file chunks. On each client, SQLite is under the OS application-private directory and is intentionally plaintext at rest. Account row includes the identity secret and bearer tokens. Contacts, verification status, local plaintext message history and file descriptors are local-only. No private signing key or file key is included in the address card or relay request metadata.
+The relay uses SQLite for mailbox metadata/ciphertext queues and disk for encrypted file chunks. On each client, SQLite is under the OS application-private directory and is intentionally plaintext at rest. Account row includes the identity secret and bearer tokens. Contacts, verification status, local plaintext message history and file descriptors are local-only. The client also keeps reduced previews of newly sent images locally. Chat exports contain one selected conversation and optionally its downloaded attachments. No private signing key or file key is included in the address card or relay request metadata.
 
 ## Device identity and verification
 

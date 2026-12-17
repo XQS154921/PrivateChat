@@ -4,7 +4,7 @@ A shared Tauri 2 + React + TypeScript interface backed by the same Rust client c
 
 ## Implemented in this phase
 
-- [Plugin format and example](../../docs/plugins.md). Settings provides local appearance, a project link and an unencrypted HTML archive export. Extract the ZIP before opening index.html.
+- [Plugin format and example](../../docs/plugins.md). Settings provides local appearance, a project link and an unencrypted HTML archive export for one selected chat. Extract the ZIP before opening index.html.
 - Visible clients share their device name, ID, public key and approximate online state with registered server members. Contacts still require manual verification.
 
 - Device-specific enrollment via an HTTPS relay. No phone/email account or device-history sync. A registration token is optional and used only on restricted relays; mailbox bearer tokens and device key are stored on the device.
@@ -14,7 +14,10 @@ A shared Tauri 2 + React + TypeScript interface backed by the same Rust client c
 - Local contact list, verification state, messages, inbox cursor, encrypted pending envelopes and file-task metadata live in a SQLite database in the OS application-private data folder. This database is intentionally **not encrypted at rest**, as requested. Outbound file staging holds encrypted bytes; downloaded files become plaintext in the app-private folder after authenticated recovery.
 - Images and files are streamed from a native picker into an encrypted app-private spool; plaintext files are not uploaded. The sender may select multiple already-verified device recipients. One encrypted object is uploaded in 8 MiB chunks (max 10 GiB); each recipient gets its own authenticated encrypted file-key/metadata envelope. Upload/download progress and durable chunk boundaries allow resume after interruption. The local file key and per-chunk authentication tags are not sent in relay metadata.
 - The receiving device verifies all chunk tags and the plaintext digest before publishing the file locally and acknowledging completion. The server copy is removed after all selected devices complete or the sender revokes it. Revocation cannot erase a file already saved on a recipient device. Transfers require the app to remain open; background/service transfer is not included.
-- HTTPS polling checks approximately every two seconds while the app is visible. There is no WebSocket, push-notification, or delivery/read receipt. Browser preview uses disposable fake content and cannot connect to a relay or pick local files.
+- Visible clients poll over HTTPS with backoff. Android also checks in the background while the process is alive and registers a periodic system job. Enable message notifications in Android settings. Alerts show the unread count without message content. Background execution limits can delay alerts. There is no push service, WebSocket or delivery/read receipt. Browser preview uses disposable fake content and cannot connect to a relay or pick local files.
+
+- The chat menu searches local text and file names across history pages. Preview selected images before sending. Completed incoming images and newly staged outgoing images support previews up to 32 MiB subject to decoder limits. For outgoing images, only a reduced local preview is kept after delivery. Revocation removes this preview. Previously sent originals cannot be recovered.
+- The Settings page provides profile editing, registration, relay information and connectivity checks. Nickname changes propagate with the next directory heartbeat. Local contact aliases and public keys stay unchanged.
 
 ## Deliberate limits and security notes
 

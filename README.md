@@ -84,8 +84,11 @@ See the protocol document for payloads and authorization. WebSockets/push notifi
 
 ## Client features on main
 
+- Use the chat menu to search all locally stored messages in the conversation, browse its files or export just that chat.
+- Edit your display name and local avatar in Settings. Android notification controls are also available there. Notification delivery depends on the device allowing background work.
+
 - Open Contacts to browse the server directory. Devices appear after their first successful heartbeat. Verify safety codes independently before messaging.
-- Settings includes appearance, plugins, device details and the project link. Export saves an **unencrypted ZIP**. Extract it and open `index.html` locally. The archive includes all local conversations and optionally completed incoming files. It omits credentials and cannot restore an identity.
+- Settings includes appearance, plugins, device details and the project link. Export saves an **unencrypted ZIP**. Extract it and open `index.html` locally. Choose a single conversation in Settings or from the chat menu. Only that conversation and its optional completed incoming files are included. It omits credentials and cannot restore an identity.
 
 ## Security and deployment status
 

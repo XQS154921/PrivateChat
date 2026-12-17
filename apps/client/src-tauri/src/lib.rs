@@ -1,3 +1,6 @@
+#[cfg(target_os = "android")]
+mod android_inbox;
+mod pictures;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use private_chat_core::{
     client::{Client, Error, ExportSummary, HistoryPage, ServerMember, Snapshot},
@@ -78,6 +81,10 @@ async fn enroll_device(
         })
 }
 #[tauri::command]
+fn update_profile(runtime: Runtime<'_>, display_name: String) -> Reply<()> {
+    runtime.update_profile(&display_name).map_err(explain)
+}
+#[tauri::command]
 async fn make_invite(runtime: Runtime<'_>) -> Reply<String> {
     runtime.invite().map_err(explain)
 }
@@ -99,7 +106,12 @@ async fn verify(runtime: Runtime<'_>, peer: String, code: String) -> Reply<()> {
 }
 #[tauri::command]
 async fn poll_inbox(runtime: Runtime<'_>) -> Reply<usize> {
-    runtime.poll().await.map_err(explain)
+    let count = runtime.poll().await.map_err(explain)?;
+    #[cfg(target_os = "android")]
+    if android_inbox::REFRESH.swap(false, Ordering::AcqRel) {
+        return Ok(count.max(1));
+    }
+    Ok(count)
 }
 #[tauri::command]
 async fn history(
@@ -109,6 +121,23 @@ async fn history(
     from: Option<i64>,
 ) -> Reply<HistoryPage> {
     runtime.history_page(&peer, before, from).map_err(explain)
+}
+#[tauri::command]
+async fn search_history(
+    runtime: Runtime<'_>,
+    peer: String,
+    before: Option<i64>,
+    query: String,
+    files_only: bool,
+) -> Reply<HistoryPage> {
+    let client = runtime.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        client
+            .search_history(&peer, before, &query, files_only)
+            .map_err(explain)
+    })
+    .await
+    .map_err(|_| "搜索已中断")?
 }
 #[tauri::command]
 async fn mark_read(runtime: Runtime<'_>, peer: String, through: i64) -> Reply<()> {
@@ -282,10 +311,45 @@ fn prepare_attachment(
         .unwrap_or("图片");
     let name = format!("{stem}.{format}");
     let input = std::io::Cursor::new(header).chain(file);
-    client
-        .stage(peers, input, size, name, true)
-        .map_err(explain)
+    pictures::stage_image(client, peers, input, size, name)
 }
+#[tauri::command]
+async fn message_notifications(webview: Webview, open_settings: bool) -> Reply<bool> {
+    #[cfg(target_os = "android")]
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        webview
+            .with_webview(move |view| {
+                view.jni_handle().exec(move |env, activity, _| {
+                    let value = env
+                        .call_method(
+                            activity,
+                            "messageNotifications",
+                            "(Z)Z",
+                            &[jni::objects::JValue::Bool(open_settings.into())],
+                        )
+                        .and_then(|v| v.z());
+                    if value.is_err() {
+                        let _ = env.exception_clear();
+                    }
+                    let _ = tx.send(value.ok());
+                });
+            })
+            .map_err(|_| "无法访问系统通知设置")?;
+        tokio::time::timeout(std::time::Duration::from_secs(5), rx)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .flatten()
+            .ok_or_else(|| "请在系统设置中查看通知权限".to_string())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (webview, open_settings);
+        Ok(false)
+    }
+}
+
 #[tauri::command]
 fn open_project(app: AppHandle) -> Reply<()> {
     app.opener()
@@ -294,15 +358,16 @@ fn open_project(app: AppHandle) -> Reply<()> {
 }
 
 #[tauri::command]
-async fn export_chats(
+async fn export_chat(
     app: AppHandle,
     runtime: Runtime<'_>,
+    peer: String,
     include_files: bool,
 ) -> Reply<Option<ExportSummary>> {
     let client = runtime.inner().clone();
     tokio::task::spawn_blocking(move || {
-        if !client.has_messages().map_err(explain)? {
-            return Err("本机还没有可导出的聊天记录".to_string());
+        if !client.has_messages(&peer).map_err(explain)? {
+            return Err("该会话没有可导出的消息".to_string());
         }
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -324,7 +389,7 @@ async fn export_chats(
             .open(target, options)
             .map_err(|_| "无法写入所选位置")?;
         let summary = client
-            .export_chats(&mut output, include_files)
+            .export_chat(&peer, &mut output, include_files)
             .map_err(explain)?;
         output.sync_all().map_err(|_| "未能确认压缩包写入成功")?;
         Ok(Some(summary))
@@ -375,21 +440,6 @@ fn image_format(bytes: &[u8]) -> Option<&'static str> {
         None
     }
 }
-#[tauri::command]
-async fn preview_image(runtime: Runtime<'_>, id: String) -> Reply<String> {
-    let saved = runtime.saved_file(&id).map_err(explain)?;
-    if !saved.image || saved.size > 8 * 1024 * 1024 {
-        return Err("大图请另存后查看".into());
-    }
-    let bytes = tokio::fs::read(saved.path)
-        .await
-        .map_err(|_| "无法读取图片")?;
-    let format = image_format(&bytes).ok_or("图片格式不支持预览")?;
-    Ok(format!(
-        "data:image/{format};base64,{}",
-        STANDARD.encode(bytes)
-    ))
-}
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -397,13 +447,18 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            let client = Client::open(app.path().app_local_data_dir()?)?;
-            app.manage(Arc::new(client));
+            let dir = app.path().app_local_data_dir()?;
+            #[cfg(target_os = "android")]
+            let client = android_inbox::shared_client(dir)?;
+            #[cfg(not(target_os = "android"))]
+            let client = Arc::new(Client::open(dir)?);
+            app.manage(client);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
             enroll_device,
+            update_profile,
             sync_members,
             make_invite,
             add_contact,
@@ -412,6 +467,7 @@ pub fn run() {
             verify,
             poll_inbox,
             history,
+            search_history,
             mark_read,
             queue_text,
             send_text,
@@ -422,9 +478,11 @@ pub fn run() {
             pause,
             revoke,
             export_file,
-            export_chats,
+            export_chat,
             open_project,
-            preview_image
+            message_notifications,
+            pictures::preview_selection,
+            pictures::preview_image
         ])
         .run(tauri::generate_context!())
         .expect("failed to start Private Chat");

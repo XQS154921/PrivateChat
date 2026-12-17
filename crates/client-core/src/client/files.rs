@@ -339,6 +339,17 @@ impl Client {
             Err(e) => Err(e.into()),
         }
     }
+    pub fn outgoing_preview(&self, id: &str) -> Result<PathBuf> {
+        let id = Uuid::parse_str(id)
+            .map_err(|_| Error::Input("图片 ID 无效"))?
+            .to_string();
+        let db = self.db()?;
+        let task = Self::transfer(&db, &id)?;
+        if !task.outgoing || !task.descriptor.image || task.state == "revoked" {
+            return Err(Error::Input("本机没有这张图片的预览"));
+        }
+        Ok(self.path(&id, "preview.jpg"))
+    }
     pub fn saved_file(&self, id: &str) -> Result<SavedFile> {
         let db = self.db()?;
         let task = Self::transfer(&db, id)?;
@@ -369,6 +380,7 @@ impl Client {
             }
         }
         self.update_file(id, "revoked", 0)?;
+        let _ = fs::remove_file(self.path(id, "preview.jpg"));
         let _ = fs::remove_file(self.path(id, "out"));
         Ok(())
     }

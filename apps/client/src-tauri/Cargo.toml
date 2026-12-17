@@ -16,16 +16,20 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 base64 = "0.22"
 percent-encoding = "2"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 private-chat-core = { path = "../../../crates/client-core" }
 serde = { version = "1", features = ["derive"] }
 
 
 tauri = { version = "2", features = [] }
-tokio = { version = "1", features = ["fs", "macros", "sync"] }
+tokio = { version = "1", features = ["fs", "macros", "sync", "time"] }
 
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
 tauri-plugin-opener = "2"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
 
 [dev-dependencies]
 

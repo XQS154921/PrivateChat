@@ -87,6 +87,11 @@ export function useAppearance() {
 
   return {
     value, save,
+    saveAvatar: (avatar: string) => {
+      const next = { ...saved, avatar };
+      localStorage.setItem(key, JSON.stringify(next));
+      setSaved(next);
+    },
     discard: () => setDraft(null),
     update: (patch: Partial<Appearance>) => setDraft(current => ({ ...(current ?? saved), ...patch })),
   };

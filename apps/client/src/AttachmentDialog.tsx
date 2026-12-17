@@ -1,3 +1,4 @@
+import { PictureButton, PictureViewer } from "./Picture";
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { FileLock2, Image, Plus, Send, X } from "lucide-react";
 import { avatarTone, initial } from "./avatar";
@@ -21,6 +22,7 @@ export function AttachmentDialog({ ref, mode, peer, contacts, onClose, onEnqueue
   const operation = useRef(false);
   const [phase, setPhase] = useState<"choosing" | "staging" | null>(null);
   const [files, setFiles] = useState<Selection[]>([]);
+  const [picture, setPicture] = useState("");
   const [targets, setTargets] = useState([peer]);
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
@@ -39,7 +41,18 @@ export function AttachmentDialog({ ref, mode, peer, contacts, onClose, onEnqueue
     if (ids.length) void call("discard_attachments", { ids }).catch(() => undefined);
   }
 
+  async function view(id: number) {
+    if (operation.current) return;
+    operation.current = true;
+    setError("");
+    setPhase("choosing");
+    try { setPicture(await call<string>("preview_selection", { id, thumbnail: false })); }
+    catch (e) { setError(friendly(e)); }
+    finally { operation.current = false; setPhase(null); }
+  }
+
   function close() {
+    if (picture) { setPicture(""); return; }
     if (operation.current) return;
     discard(files.map(file => file.id));
     onClose();
@@ -98,6 +111,10 @@ export function AttachmentDialog({ ref, mode, peer, contacts, onClose, onEnqueue
 
   return <dialog ref={dialog} className="dialog attachment-dialog" aria-labelledby="attachment-dialog-title"
     onCancel={event => { event.preventDefault(); close(); }}>
+    {picture ? <>
+      <button id="attachment-dialog-title" className="secondary-button" onClick={close}>返回待发送列表</button>
+      <PictureViewer src={picture}/>
+    </> : <>
     <header className="dialog-head">
       <span className="dialog-icon"><ItemIcon size={20} aria-hidden="true"/></span>
       <div><h2 id="attachment-dialog-title">{image ? "发送图片" : "发送文件"}</h2><p>可多选，确认后统一发送。</p></div>
@@ -114,7 +131,8 @@ export function AttachmentDialog({ ref, mode, peer, contacts, onClose, onEnqueue
         </div>
         {files.length > 0 && <ul className="attachment-selection">
           {files.map(file => <li key={file.id}>
-            <ItemIcon size={17} aria-hidden="true"/>
+            {image ? <PictureButton id={file.id} name={file.name} disabled={!!phase} onOpen={() => void view(file.id)}/> :
+              <ItemIcon size={17} aria-hidden="true"/>}
             <div><strong title={file.name}>{file.name}</strong>{file.error && <span className="attachment-file-error">{file.error}</span>}</div>
             <button className="icon-button" aria-label={`移除 ${file.name}`} disabled={!!phase} onClick={() => {
               setFiles(current => current.filter(item => item.id !== file.id));
@@ -146,5 +164,6 @@ export function AttachmentDialog({ ref, mode, peer, contacts, onClose, onEnqueue
         </button>
       </div>
     </div>
+    </>}
   </dialog>;
 }

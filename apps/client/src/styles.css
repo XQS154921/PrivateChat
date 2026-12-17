@@ -203,29 +203,8 @@ button { touch-action: manipulation; }
 .contact-time { color: var(--muted); font-size: .72rem; white-space: nowrap; }
 .unread { min-width: 20px; padding: 3px 6px; border-radius: 12px; background: var(--accent); color: var(--on-accent); font-size: .7rem; text-align: center; }
 .sidebar-empty { display: grid; justify-items: center; gap: 12px; padding: 28px 12px; color: var(--muted); font-size: .9rem; text-align: center; }
-.empty-orbit, .relay-icon { display: grid; flex: none; place-items: center; border-radius: 11px; background: var(--accent-soft); color: var(--accent); }
+.empty-orbit { display: grid; flex: none; place-items: center; border-radius: 11px; background: var(--accent-soft); color: var(--accent); }
 .empty-orbit { width: 46px; height: 46px; }
-.relay-footer {
-  display: flex;
-  flex: none;
-  align-items: center;
-  min-height: 66px;
-  gap: 10px;
-  padding: 9px 20px;
-  border: 0;
-  border-top: 1px solid var(--line);
-  background: var(--surface);
-  text-align: start;
-}
-.relay-footer:focus-visible { outline-offset: -3px; }
-.relay-footer:hover, .relay-footer:active { background: var(--canvas); }
-.relay-icon { width: 35px; height: 35px; }
-.relay-label { display: grid; min-width: 0; flex: 1; gap: 4px; }
-.relay-label strong { font-size: .81rem; }
-.relay-label span { color: var(--muted); font-size: .73rem; }
-.relay-dot { flex: 0 0 7px; height: 7px; border-radius: 50%; background: #8998ae; }
-.relay-dot.ready { background: #218461; box-shadow: 0 0 0 3px var(--green-soft); }
-.relay-dot.offline { background: #a46a21; }
 
 .friend-requests { margin: 0 1px 10px; padding: 9px; border: 1px solid var(--line); border-radius: 12px; background: var(--canvas); }
 .friend-requests-title, .friend-request-name { display: flex; align-items: center; gap: 8px; font-size: .86rem; }
@@ -368,7 +347,7 @@ button { touch-action: manipulation; }
 
 .loading-screen { display: flex; height: 100%; align-items: center; justify-content: center; gap: 10px; color: var(--muted); }
 .toast, .error-toast {
-  position: fixed; z-index: 4; inset: auto 18px max(15px, env(safe-area-inset-bottom)) auto;
+  position: fixed; z-index: 12; inset: auto 18px max(15px, env(safe-area-inset-bottom)) auto;
   display: flex; align-items: center; gap: 8px; max-width: min(400px, calc(100% - 36px)); padding: 10px 13px;
   border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow); font-size: .85rem;
 }
@@ -433,8 +412,6 @@ button { touch-action: manipulation; }
 .recipient-row small { color:var(--muted); font-size:.76rem; font-weight:400; }
 .danger-button { min-height:41px; padding:0 13px; border:0; border-radius:9px; background:#a7483c; color:#fff; font-size:.82rem; font-weight:650; cursor:pointer; }
 .danger-button:disabled { opacity:.6; }
-.image-viewer { display:grid; max-height:min(74dvh,800px); min-height:160px; padding:12px; place-items:center; background:var(--canvas); }
-.image-viewer img { display:block; max-width:100%; max-height:min(72dvh,780px); object-fit:contain; }
 
 .attachment-dialog { width: min(480px, calc(100% - 24px)); padding: 0; color: var(--ink); }
 .attachment-dialog::backdrop { background: #14264066; backdrop-filter: blur(3px); }
@@ -486,8 +463,6 @@ button { touch-action: manipulation; }
   .rail-button[aria-pressed="true"]::before { display: none; }
   .rail-device { margin: 0; }
   .rail-initial { width: 22px; height: 22px; font-size: .72rem; }
-  .relay-footer { min-height: 49px; padding: 6px 16px; }
-  .relay-icon { width: 30px; height: 30px; }
   .mobile-back { display: grid; }
   .topbar {
     min-height: 60px; padding: max(5px, env(safe-area-inset-top)) max(9px, env(safe-area-inset-right)) 5px max(6px, env(safe-area-inset-left));
@@ -530,7 +505,6 @@ button { touch-action: manipulation; }
 @media (max-height: 410px) and (pointer: coarse) {
   .topbar { min-height: 49px; padding-block: 1px; }
   .avatar-large, .title-icon { width: 32px; height: 32px; }
-  .relay-footer { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }

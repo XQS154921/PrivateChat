@@ -5,7 +5,7 @@ import { avatarTone, initial } from "./avatar";
 
 export type ServerMember = { mailboxId: string; displayName: string; online: boolean; invite: string };
 
-export function useMembers(visible: boolean, list: boolean) {
+export function useMembers(visible: boolean, list: boolean, displayName: string | null) {
   const [members, setMembers] = useState<ServerMember[]>([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -33,7 +33,7 @@ export function useMembers(visible: boolean, list: boolean) {
     }
     void sync();
     return () => { active = false; window.clearTimeout(timer); };
-  }, [visible, list, refresh]);
+  }, [visible, list, refresh, displayName]);
   return { members, loading, error, retry: () => setRefresh(n => n + 1) };
 }
 

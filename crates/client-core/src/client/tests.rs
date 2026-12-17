@@ -455,6 +455,18 @@ async fn open_relay_discovers_members_without_trusting_their_keys() {
     assert!(rows.iter().all(|row| row.online));
     let row = rows.iter().find(|row| row.display_name == "甲").unwrap();
     assert_eq!(row.invite, a.invite().unwrap());
+    assert!(a.update_profile("  ").is_err());
+    a.update_profile("小甲").unwrap();
+    a.sync_members(false).await.unwrap();
+    let updated = b.sync_members(true).await.unwrap();
+    let updated = updated.iter().find(|m| m.display_name == "小甲").unwrap();
+    assert_eq!(row.mailbox_id, updated.mailbox_id);
+    let reopened = Client::open(dir.path().join("a")).unwrap();
+    assert_eq!(
+        reopened.snapshot().unwrap().display_name.as_deref(),
+        Some("小甲")
+    );
+    assert_eq!(updated.invite, reopened.invite().unwrap());
     let id = b.add_contact(&row.invite, "").unwrap();
     assert!(!b.snapshot().unwrap().contacts[0].verified);
     assert!(b.queue_text(&id, "hello").is_err());
@@ -465,7 +477,7 @@ fn archive_is_readable_complete_and_does_not_include_private_tables() {
     use std::io::{Cursor, Read};
     let dir = TempDir::new().unwrap();
     let client = Client::open(dir.path()).unwrap();
-    assert!(!client.has_messages().unwrap());
+    assert!(!client.has_messages("a").unwrap());
     let id = Uuid::new_v4().to_string();
     {
         let db = client.db().unwrap();
@@ -478,27 +490,79 @@ fn archive_is_readable_complete_and_does_not_include_private_tables() {
         }
         db.execute(
             "INSERT INTO files(id,outgoing,descriptor,state) VALUES(?,0,?,'received')",
-            params![id, br#"{"size":4,"key":"secret-value"}"#.to_vec()],
+            params![
+                id,
+                serde_json::to_vec(
+                    &crate::crypto::Attachment::stage(
+                        &b"test"[..],
+                        Vec::new(),
+                        "file.txt".into(),
+                        4,
+                        false
+                    )
+                    .unwrap()
+                )
+                .unwrap()
+            ],
         )
         .unwrap();
         db.execute("INSERT INTO messages(peer,mid,mine,body,at,state,expires,file) VALUES('a','file',0,'../奇怪.txt',0,'received',1,?)",[&id]).unwrap();
     }
     let path = client.dir.join(format!("{id}.received"));
     fs::write(&path, b"test").unwrap();
+    assert_eq!(client.unread_summary().unwrap(), (65, 66));
+    let page = client.search_history("a", None, "消息", false).unwrap();
+    assert_eq!(page.messages.len(), 60);
+    assert!(page.has_older);
+    let older = client
+        .search_history("a", Some(page.messages[0].seq), "消息", false)
+        .unwrap();
+    assert_eq!(older.messages.len(), 5);
+    assert!(!older.has_older);
+    assert_eq!(
+        client
+            .search_history("a", None, "奇怪.TXT", true)
+            .unwrap()
+            .messages
+            .len(),
+        1
+    );
+    for (peer, term, files) in [("b", "", true), ("a", "%", false), ("a", "script", false)] {
+        assert!(client
+            .search_history(peer, None, term, files)
+            .unwrap()
+            .messages
+            .is_empty());
+    }
+    let mut other = Vec::new();
+    assert!(client.export_chat("", &mut other, true).is_err());
+    assert!(other.is_empty());
+    client.export_chat("b", &mut other, true).unwrap();
+    let mut other = zip::ZipArchive::new(Cursor::new(other)).unwrap();
+    assert_eq!(other.len(), 1);
+    let mut page = String::new();
+    other
+        .by_name("index.html")
+        .unwrap()
+        .read_to_string(&mut page)
+        .unwrap();
+    assert!(
+        page.contains("&lt;script&gt;") && !page.contains("消息65") && !page.contains("奇怪.txt")
+    );
     for (include, present) in [(true, true), (false, true), (true, false)] {
         if !present {
             fs::remove_file(&path).unwrap();
         }
         let mut output = Vec::new();
-        let summary = client.export_chats(&mut output, include).unwrap();
+        let summary = client.export_chat("a", &mut output, include).unwrap();
         let json = serde_json::to_value(summary).unwrap();
-        assert_eq!(json["chats"], 2);
-        assert_eq!(json["messages"], 67);
+        assert_eq!(json["chats"], 1);
+        assert_eq!(json["messages"], 66);
         let copied = include && present;
         assert_eq!(json["files"], usize::from(copied));
         assert_eq!(json["skipped"], usize::from(!copied));
         let mut archive = zip::ZipArchive::new(Cursor::new(output)).unwrap();
-        assert_eq!(archive.len(), 3 + usize::from(copied));
+        assert_eq!(archive.len(), 1 + usize::from(copied));
         let mut html = String::new();
         for i in 0..archive.len() {
             let mut file = archive.by_index(i).unwrap();
@@ -512,10 +576,10 @@ fn archive_is_readable_complete_and_does_not_include_private_tables() {
                 assert_eq!(bytes, b"test");
             }
         }
-        assert!(html.contains("&lt;甲&gt;") && html.contains("&lt;script&gt;"));
+        assert!(html.contains("&lt;甲&gt;") && !html.contains("alert(1)") && !html.contains("乙"));
         assert!(!html.contains("secret-value") && !html.contains("<script>"));
         assert!(html.contains("消息1</p>") && html.contains("消息65</p>"));
-        assert_eq!(html.contains("../files/67.txt"), copied);
+        assert_eq!(html.contains("files/67.txt"), copied);
     }
     assert_eq!(
         client
@@ -526,4 +590,6 @@ fn archive_is_readable_complete_and_does_not_include_private_tables() {
             .unwrap(),
         65
     );
+    client.mark_read("a", 66).unwrap();
+    assert_eq!(client.unread_summary().unwrap(), (0, 0));
 }
