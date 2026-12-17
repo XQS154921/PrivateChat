@@ -340,7 +340,7 @@ function App() {
         {modal === "appearance" && <AppearancePanel name={snapshot.displayName ?? "设"} preferences={appearance} onClose={dismissModal}/>}
         {(modal === "connect" || modal === "contact") && <form className="dialog-form" onSubmit={submit} key={modal}>
           {modal === "connect" ? <>
-            <label>中继 HTTPS 地址<input name="relayUrl" type="url" required defaultValue="https://" placeholder="https://chat.example.com" autoComplete="url"/></label>
+            <label>中继 HTTPS 地址<input name="relayUrl" type="url" required placeholder="请输入完整的 HTTPS 地址" autoComplete="off" autoCapitalize="none" spellCheck={false}/></label>
             <label>此设备昵称<input name="displayName" required maxLength={48} placeholder="例如：小林的手机"/></label>
             <p className="field-help">默认无需接入密钥。昵称、设备地址和在线状态将显示给同一服务器的成员。每台设备独立注册。</p>
             <details className="enrollment-options">
