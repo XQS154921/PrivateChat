@@ -1,6 +1,6 @@
-# Private Chat 0.1.0 — Windows / Android
+# Private Chat — Windows / Android
 
-A self-hosted Rust relay and shared Rust client core for a Tauri 2 Windows/Android messenger. Version 0.1.0 includes encrypted one-to-one messaging, incoming contact requests, local SQLite state, and targeted resumable encrypted file delivery. It is an early release, not independently audited or suitable for high-risk communications.
+A self-hosted Rust relay and shared Rust client core for a Tauri 2 Windows/Android messenger. The client includes encrypted one-to-one messaging, incoming contact requests, local SQLite state, and targeted resumable encrypted file delivery. It is an early release, not independently audited or suitable for high-risk communications.
 
 ## Product constraints
 
@@ -50,7 +50,7 @@ Windows browser preview/development: from `apps/client`, run `npm ci`, `npm run 
 
 ## Windows installation
 
-Download the `.exe` (NSIS) installer or `.msi` (MSI) from the GitHub `v0.1.0` release and run it. The Windows packages are unsigned, so Windows may show a SmartScreen warning; verify the published SHA-256 checksums before installing. WebView2 is required (normally present on current Windows installations).
+Download the `.exe` (NSIS) installer or `.msi` (MSI) from the [latest GitHub release](https://github.com/XQS154921/PrivateChat/releases/latest) and run it. The Windows packages are unsigned, so Windows may show a SmartScreen warning; verify the published SHA-256 checksums before installing. WebView2 is required (normally present on current Windows installations).
 
 ## Relay API overview
 

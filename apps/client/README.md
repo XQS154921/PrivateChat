@@ -1,6 +1,6 @@
 # Windows / Android client
 
-A shared Tauri 2 + React + TypeScript interface backed by the same Rust client core on Windows and Android. Linux desktop packaging is out of scope; the Linux relay remains a separate server deployment target. Version 0.1.0 is an early release, not an audited messenger.
+A shared Tauri 2 + React + TypeScript interface backed by the same Rust client core on Windows and Android. Linux desktop packaging is out of scope; the Linux relay remains a separate server deployment target. This is an early release, not an audited messenger.
 
 ## Implemented in this phase
 
@@ -19,12 +19,12 @@ A shared Tauri 2 + React + TypeScript interface backed by the same Rust client c
 - No group-chat conversation, group ownership/admin roles, membership change protocol, or group-key management is implemented yet. Multi-recipient file delivery is not group chat; the relay can see each selected mailbox ID.
 - The relay and network can observe connection IPs, timing, ciphertext lengths, mailbox IDs and selected file recipients. HTTPS protects the connection to the relay, not metadata from the relay operator. Mainland China/VPN-free access, cross-border latency, and millisecond delivery have not been measured or guaranteed.
 - SQLite, identity private key, local message history, and bearer tokens are stored without app-layer encryption. Protect the OS user account and disk. Losing/uninstalling this device can make its identity and history unrecoverable.
-- The Android ARM64 release asset is unsigned. No physical phone/emulator was connected, so file-picker, install, network and lifecycle smoke tests remain outstanding; it is not store-ready.
+- Download the signed Android ARM64 APK from the [latest release](https://github.com/XQS154921/PrivateChat/releases/latest). The APK uses the same local test certificate as the previous test builds.
 - This phase does not configure, contact, or deploy to any VPS. Do not place server SSH credentials in the app or repository. Rotate any credential previously shared in chat.
 
 ## Windows installation
 
-Download and run the NSIS `.exe` or MSI `.msi` from the GitHub `v0.1.0` release. Packages are currently unsigned; Windows SmartScreen may warn. WebView2 is required.
+Download and run the NSIS `.exe` or MSI `.msi` from the [latest GitHub release](https://github.com/XQS154921/PrivateChat/releases/latest). Packages are currently unsigned; Windows SmartScreen may warn. WebView2 is required.
 
 ## Browser preview and Windows development
 
@@ -59,4 +59,4 @@ npx tauri android dev --open
 npx tauri android build --apk --target aarch64 --ci
 ```
 
-An `--ci` release APK is unsigned unless a private signing configuration is explicitly provided. Do not publish credentials or a signing key.
+An `--ci` release APK is unsigned unless a private signing configuration is explicitly provided. The release workflow prepares a draft with Windows installers. Sign the Android artifact locally with the existing certificate, verify it with apksigner, and attach the signed APK and SHA256SUMS.txt for all three installers before publishing. Keep signing keys and credentials local.
