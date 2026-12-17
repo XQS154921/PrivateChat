@@ -33,6 +33,7 @@ pub(crate) async fn create_file(
     headers: HeaderMap,
     Json(req): Json<CreateFile>,
 ) -> Result<(StatusCode, Json<FileCreated>), ApiError> {
+    let _membership = state.membership.read().await;
     let sender = authenticate_writer_identity(&state, &headers).await?;
     if req.total_size == 0 {
         return Err(ApiError::BadRequest("total_size must be greater than zero"));

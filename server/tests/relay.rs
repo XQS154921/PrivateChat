@@ -576,3 +576,231 @@ async fn member_visibility_requires_device_read_permission_and_expires() {
         json!([])
     );
 }
+
+#[tokio::test]
+async fn administrator_revokes_only_the_selected_mailbox() {
+    let (temp, original) = setup().await;
+    let owner = mailbox(&original).await;
+    let victim = mailbox(&original).await;
+    let sender = mailbox(&original).await;
+    let peer = mailbox(&original).await;
+    let list = "/v1/admin/members";
+    let target = format!("{list}/{}", victim.id);
+    let get = |app, token| call(app, Method::GET, list, token, Value::Null, None);
+    assert_eq!(
+        get(&original, Some(&owner.read)).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let state = AppState::new(temp.path(), String::new(), 12 * 1024 * 1024 * 1024)
+        .await
+        .unwrap();
+    assert!(state.clone().with_admin_mailbox("invalid").is_err());
+    let app = router(state.with_admin_mailbox(&owner.id).unwrap());
+    for (token, expected) in [
+        (None, StatusCode::UNAUTHORIZED),
+        (Some(owner.write.as_str()), StatusCode::UNAUTHORIZED),
+        (Some(peer.read.as_str()), StatusCode::FORBIDDEN),
+    ] {
+        assert_eq!(get(&app, token).await.0, expected);
+        assert_eq!(
+            call(&app, Method::DELETE, &target, token, Value::Null, None)
+                .await
+                .0,
+            expected
+        );
+    }
+    assert_eq!(
+        call(
+            &app,
+            Method::DELETE,
+            &format!("{list}/{}", owner.id),
+            Some(&owner.read),
+            Value::Null,
+            None
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let profile = json!({"name":"旧手机","public_key":vec![4u8;32]});
+    assert!(call(
+        &app,
+        Method::POST,
+        "/v1/presence",
+        Some(&victim.read),
+        profile.clone(),
+        None
+    )
+    .await
+    .0
+    .is_success());
+    let (_, members, _) = get(&app, Some(&owner.read)).await;
+    assert_eq!(members.as_array().unwrap().len(), 4);
+    assert!(members
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["displayName"] == "旧手机" && m["online"] == true));
+    let inbox = format!("/v1/mailboxes/{}/messages", victim.id);
+    let send = json!({"ciphertext_b64":"aGk"});
+    assert_eq!(
+        call(
+            &app,
+            Method::POST,
+            &inbox,
+            Some(&sender.write),
+            send.clone(),
+            None
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    let mut files = vec![];
+    for (from, to) in [
+        (&victim, vec![&peer.id]),
+        (&sender, vec![&victim.id]),
+        (&sender, vec![&victim.id, &peer.id]),
+    ] {
+        let (s, v, _) = call(
+            &app,
+            Method::POST,
+            "/v1/files",
+            Some(&from.write),
+            json!({"total_size":5,"recipients":to}),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED);
+        let file = v["file_id"].as_str().unwrap().to_owned();
+        assert_eq!(
+            bytes_call(
+                &app,
+                Method::PUT,
+                &format!("/v1/files/{file}/chunks/0"),
+                &from.write,
+                b"hello"
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        files.push(file);
+    }
+    for status in [StatusCode::NO_CONTENT, StatusCode::NOT_FOUND] {
+        assert_eq!(
+            call(
+                &app,
+                Method::DELETE,
+                &target,
+                Some(&owner.read),
+                Value::Null,
+                None
+            )
+            .await
+            .0,
+            status
+        );
+    }
+    assert_eq!(
+        get(&app, Some(&owner.read))
+            .await
+            .1
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(
+        call(
+            &app,
+            Method::GET,
+            "/v1/members",
+            Some(&peer.read),
+            Value::Null,
+            None
+        )
+        .await
+        .1,
+        json!([])
+    );
+    assert_eq!(
+        call(
+            &app,
+            Method::POST,
+            "/v1/presence",
+            Some(&victim.read),
+            profile,
+            None
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        call(
+            &app,
+            Method::GET,
+            &inbox,
+            Some(&victim.read),
+            Value::Null,
+            None
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        call(
+            &app,
+            Method::POST,
+            &inbox,
+            Some(&sender.write),
+            send.clone(),
+            None
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call(
+            &app,
+            Method::POST,
+            &format!("/v1/mailboxes/{}/messages", peer.id),
+            Some(&victim.write),
+            send,
+            None
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    for file in &files[..2] {
+        assert!(!temp.path().join("files").join(file).exists());
+    }
+    let path = format!("/v1/files/{}/chunks/0", files[2]);
+    assert_eq!(
+        bytes_call(&app, Method::GET, &path, &peer.read, b"")
+            .await
+            .1,
+        b"hello"
+    );
+    let db = sqlx::SqlitePool::connect(temp.path().join("relay.sqlite").to_str().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM messages")
+            .fetch_one(&db)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM file_recipients")
+            .fetch_one(&db)
+            .await
+            .unwrap(),
+        1
+    );
+}

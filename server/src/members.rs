@@ -27,6 +27,7 @@ pub(super) async fn heartbeat(
     headers: HeaderMap,
     Json(profile): Json<Profile>,
 ) -> Result<StatusCode, ApiError> {
+    let _membership = state.membership.read().await;
     let id = authenticate_reader(&state, &headers).await?;
     let name = profile.name.trim();
     if !(1..=48).contains(&name.chars().count())

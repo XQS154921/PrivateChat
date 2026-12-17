@@ -28,6 +28,7 @@ pub(crate) async fn send_message(
     headers: HeaderMap,
     Json(request): Json<SendMessage>,
 ) -> Result<(StatusCode, Json<MessageCreated>), ApiError> {
+    let _membership = state.membership.read().await;
     authenticate_writer_identity(&state, &headers).await?;
     let exists: i64 = internal(
         sqlx::query_scalar("SELECT COUNT(*) FROM mailboxes WHERE id=?")

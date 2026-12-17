@@ -23,12 +23,16 @@ import "./styles.css";
 import "./appearance/appearance.css";
 import "./settings.css";
 import "./conversationTools.css";
+import { AssistantWindow } from "./AssistantWindow";
+import { ServerAdmin } from "./ServerAdmin";
+import "./mobile.css";
 
-const titles = { connect: "连接自建服务器", contact: "添加联系人", device: "设置", profile: "个人资料", appearance: "个性化", verify: "核验设备身份", revoke: "撤销文件", image: "查看图片" };
+const titles = { ai: "AI 对话", admin: "服务器管理", connect: "连接自建服务器", contact: "添加联系人", device: "设置", profile: "个人资料", appearance: "个性化", verify: "核验设备身份", revoke: "撤销文件", image: "查看图片" };
 type Modal = keyof typeof titles;
 const noMessages: typeof demoThreads[string] = [];
 
 function App() {
+  const [aiEnabled, setAIEnabled] = useState(false);
   const [snapshot, setSnapshot] = useState(preview ? demoSnapshot : empty);
   const [loading, setLoading] = useState(!preview);
   const [error, setError] = useState("");
@@ -44,6 +48,9 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [invite, setInvite] = useState("");
   const [mobileOpen, setMobileOpen] = useState(false);
+  const menuRef = useRef<{ back: () => boolean } | null>(null);
+  const [quotes, setQuotes] = useState<Record<string,string>>({});
+  const quote = quotes[peer] ?? "";
   const [drafts, setDrafts] = useState<Record<string,string>>({});
   const [demoMessages, setDemoMessages] = useState(demoThreads);
   const [jumps, setJumps] = useState<Record<string, number>>({});
@@ -76,7 +83,7 @@ function App() {
   };
   const dismissModal = () => {
     if (!modal && toolsOpen) { setToolsOpen(false); return; }
-    const goToSettings = modal === "profile" || modal === "appearance" || (modal === "connect" && fromSettings.current);
+    const goToSettings = modal === "admin" || modal === "ai" || modal === "profile" || modal === "appearance" || (modal === "connect" && fromSettings.current);
     open(goToSettings ? "device" : null);
   };
   const failed = useCallback((e: unknown) => setError(friendly(e)), []);
@@ -101,6 +108,7 @@ function App() {
     if (pluginEntry) pluginCenter.current?.back();
     else if (attachmentMode) attachmentDialog.current?.close();
     else if (modal || toolsOpen) dismissModal();
+    else if (menuRef.current?.back()) return;
     else if (mobileOpen) returnToList();
     else if (query) setQuery("");
     else if (view !== "messages") selectView("messages");
@@ -196,6 +204,7 @@ function App() {
 
   async function send() {
     if (!active?.verified || !draft.trim() || queued.current) return;
+    const text = quote ? "> " + quote + "\n" + draft : draft;
     queued.current = true;
     setError("");
     try {
@@ -205,17 +214,18 @@ function App() {
         setDemoMessages(current => {
           const messages = current[peer] ?? [];
           return { ...current, [peer]: [...messages, {
-            seq: (messages.at(-1)?.seq ?? 0) + 1, mine: true, at, body: draft, state: "demo", file: null,
+            seq: (messages.at(-1)?.seq ?? 0) + 1, mine: true, at, body: text, state: "demo", file: null,
           }] };
         });
         setSnapshot(current => ({ ...current, contacts: current.contacts.map(contact =>
-          contact.mailboxId === peer ? { ...contact, last: draft, time: at } : contact
+          contact.mailboxId === peer ? { ...contact, last: text, time: at } : contact
         ) }));
       } else {
-        const seq = await call<number>("queue_text", { peer, text: draft });
+        const seq = await call<number>("queue_text", { peer, text });
         requestJump(peer);
         void retry(seq); void refresh().catch(failed);
       }
+      setQuotes(q => ({...q, [peer]: ""}));
       setDrafts(d => d[peer] === draft ? { ...d, [peer]: "" } : d);
     } catch (e) { failed(e); } finally { queued.current = false; }
   }
@@ -319,6 +329,15 @@ function App() {
       {active ? <Conversation key={peer} active={active} revision={revision}
         localName={snapshot.displayName ?? "我"} avatar={appearance.value.avatar} foreground={foreground && !modal && !toolsOpen && !attachmentMode && !pluginEntry}
         jump={jumps[peer] ?? 0} demoMessages={demoMessages[peer] ?? []}
+        textControls={{ menuRef, notice: setNotice, quote: m => {
+          const excerpt = Array.from(m.body.replace(/\s+/g," ").trim()).slice(0,180).join("");
+          setQuotes(q => ({ ...q, [peer]: (m.mine ? snapshot.displayName || "我" : active.displayName) + " · " + excerpt }));
+          composerInput.current?.focus();
+        }, changed: (seqs, recall) => {
+          if (preview) setDemoMessages(old => ({ ...old, [peer]: (old[peer] ?? []).filter(m => recall || !seqs.includes(m.seq))
+            .map(m => seqs.includes(m.seq) ? {...m, state:"recalled",body:"你撤回了一条消息"} : m) }));
+          else void refresh().catch(failed);
+        } }}
         working={working} sending={sending} act={act} retry={retry} verify={() => open("verify")}
         refreshUnread={refreshUnread} failed={failed}/> :
         <section className="conversation-body" aria-label="聊天内容">
@@ -333,6 +352,8 @@ function App() {
             <small>测试版尚未经过独立安全审计，请勿传输高敏感资料。</small>
           </div>
         </section>}
+      {active && quote && <div className="quote-draft"><span>{quote}</span>
+        <button className="icon-button" aria-label="取消引用" onClick={() => setQuotes(q => ({...q,[peer]:""}))}><X size={17}/></button></div>}
       {active && <MessageComposer ref={composerInput} draft={draft} verified={active.verified} onTools={() => setPluginEntry("tools")}
         onChange={value => setDrafts(current => ({ ...current, [peer]: value }))}
         onSend={() => void send()} onAttach={image => setAttachmentMode(image ? "image" : "file")}/>}
@@ -352,12 +373,18 @@ function App() {
         <ChatTools key={peer} contact={active} history={historyExport} demo={demoMessages[peer] ?? noMessages} revision={revision} working={working} act={act}/>
       </section>
     </div>}
+    <section hidden={modal !== "ai"} ref={modal === "ai" ? dialogRef : undefined} className={modal==="ai" ? "settings-page" : undefined} role={modal==="ai" ? "dialog" : undefined} aria-modal="true" aria-labelledby={modal==="ai" ? "dialog-title" : undefined}>
+      <AssistantWindow visible={modal==="ai"} back={dismissModal} enabled={setAIEnabled}/>
+    </section>
+    {modal === "admin" && snapshot.mailboxId && <section ref={dialogRef} className="settings-page" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
+      <ServerAdmin self={snapshot.mailboxId} back={dismissModal} changed={directory.retry}/>
+    </section>}
     {modal === "device" && <section ref={dialogRef} className="settings-page" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
-      <Settings snapshot={snapshot} avatar={appearance.value.avatar} history={historyExport} back={dismissModal}
+      <Settings admin={() => open("admin")} ai={() => open("ai")} aiEnabled={aiEnabled} snapshot={snapshot} avatar={appearance.value.avatar} history={historyExport} back={dismissModal}
         offline={offline} refresh={() => void refreshInbox()} refreshing={refreshing} edit={() => open("profile")}
         customize={() => open("appearance")} plugins={() => setPluginEntry("manage")} connect={() => open("connect")}/>
     </section>}
-    {modal && modal !== "device" && <div className="modal-backdrop" role="presentation" onMouseDown={e => {if(e.target===e.currentTarget)dismissModal()}}>
+    {modal && modal !== "admin" && modal !== "ai" && modal !== "device" && <div className="modal-backdrop" role="presentation" onMouseDown={e => {if(e.target===e.currentTarget)dismissModal()}}>
       <section key={modal} ref={dialogRef} className={modal === "appearance" ? "dialog appearance-dialog" : modal === "image" ? "dialog picture-dialog" : "dialog"} role="dialog" aria-modal="true" aria-labelledby="dialog-title">
         <div className="dialog-head">
           <div className="dialog-icon">

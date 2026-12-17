@@ -1,9 +1,11 @@
 #[cfg(target_os = "android")]
 mod android_inbox;
+mod assistant;
 mod pictures;
+mod updates;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use private_chat_core::{
-    client::{Client, Error, ExportSummary, HistoryPage, ServerMember, Snapshot},
+    client::{AdminMember, Client, Error, ExportSummary, HistoryPage, ServerMember, Snapshot},
     RelayError,
 };
 use serde::Serialize;
@@ -46,6 +48,44 @@ fn explain(e: Error) -> String {
 async fn get_snapshot(runtime: Runtime<'_>) -> Reply<Snapshot> {
     runtime.snapshot().map_err(explain)
 }
+fn admin_error(err: Error) -> String {
+    match err {
+        Error::Network(RelayError::HttpStatus(403)) => {
+            "此设备不是服务器管理员，请让服务器所有者授权本机设备邮箱 ID".into()
+        }
+        Error::Network(RelayError::HttpStatus(401)) => "设备身份已失效，请联系服务器管理员".into(),
+        other => explain(other),
+    }
+}
+
+#[tauri::command]
+async fn admin_members(runtime: Runtime<'_>) -> Reply<Vec<AdminMember>> {
+    runtime.admin_members().await.map_err(|err| match err {
+        Error::Network(RelayError::HttpStatus(404 | 405)) => {
+            "当前中继尚未支持服务器管理，请先升级中继".into()
+        }
+        other => admin_error(other),
+    })
+}
+
+#[tauri::command]
+async fn remove_member(runtime: Runtime<'_>, id: String) -> Reply<()> {
+    runtime.remove_member(&id).await.map_err(|err| match err {
+        Error::Network(RelayError::HttpStatus(404)) => "设备已不存在，请刷新成员列表".into(),
+        other => admin_error(other),
+    })
+}
+
+#[tauri::command]
+async fn recall_text(runtime: Runtime<'_>, peer: String, seq: i64) -> Reply<()> {
+    runtime.recall_text(&peer, seq).await.map_err(explain)
+}
+
+#[tauri::command]
+fn hide_text(runtime: Runtime<'_>, peer: String, seqs: Vec<i64>) -> Reply<()> {
+    runtime.hide_text(&peer, &seqs).map_err(explain)
+}
+
 #[tauri::command]
 async fn sync_members(runtime: Runtime<'_>, list: bool) -> Reply<Vec<ServerMember>> {
     runtime
@@ -443,6 +483,7 @@ fn image_format(bytes: &[u8]) -> Option<&'static str> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(assistant::Assistant::default())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -460,6 +501,16 @@ pub fn run() {
             enroll_device,
             update_profile,
             sync_members,
+            updates::check_update,
+            updates::install_update,
+            assistant::ai_models,
+            assistant::configure_ai,
+            assistant::ask_ai,
+            assistant::clear_ai,
+            admin_members,
+            remove_member,
+            recall_text,
+            hide_text,
             make_invite,
             add_contact,
             accept_contact_request,

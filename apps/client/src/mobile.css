@@ -1,0 +1,88 @@
+.app-shell, .settings-page, .modal-backdrop {
+  position: fixed; inset: var(--visible-top, 0px) 0 auto; height: min(100dvh, var(--visible-height, 100dvh));
+}
+.modal-backdrop {
+  padding-block: max(10px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-bottom));
+  padding-inline: max(10px, env(safe-area-inset-left)) max(10px, env(safe-area-inset-right));
+  grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(0,1fr);
+}
+.modal-backdrop .dialog { max-height: min(100%,720px); min-width: 0; }
+.manage { overflow-wrap: anywhere; }
+.manage header { position: sticky; top: 0; z-index: 1; background: var(--canvas); }
+.manage header h1 { flex: 1; }
+.manage button:disabled, .update-panel button:disabled { opacity: .58; }
+.manage-input {
+  padding: 11px 12px; border-radius: 11px; background: var(--surface); color: var(--ink);
+  border: 1px solid var(--line); font: inherit; font-size: 1rem; width: 100%; min-width: 0;
+}
+.admin-summary, .button-line, .text-danger, .ai-config > div, .ai-endpoint, .ai-compose, .text-excerpt,
+.multi-bar, .quote-draft { display: flex; gap: 9px; align-items: center; }
+.button-line { justify-content: flex-end; flex-wrap: wrap; }
+.admin-summary { color: var(--accent); margin: 8px 0 15px; font-weight: 600; }
+.settings-content .admin-row { gap: 9px; }
+.admin-row em { color: var(--muted); font-size: .76rem; font-weight: 400; font-style: normal; }
+.admin-row b { color: var(--accent); font-size: .79rem; }
+.settings-row.admin-row .avatar { flex: none; width: 34px; height: 34px; }
+.multi-bar button, .text-options button, .admin-row button.text-danger { border: 0; background: transparent; font: inherit; }
+.admin-row button.text-danger { border-radius: 9px; background: var(--danger-bg); padding-inline: 10px; font-weight: 600; font-size: .84rem; gap: 5px; }
+.settings-content .admin-row button.text-danger svg { color: currentColor; }
+.text-danger { color: var(--danger); min-height: 44px; }
+.danger-action { border: 0; background: var(--danger); color: var(--surface); border-radius: 10px; min-height: 44px; padding: 8px 15px; }
+.remove-panel { padding-block: 16px; }
+.remove-panel h2 { margin: 0 0 12px; color: var(--ink); font-size: 1rem; }
+.remove-panel code { display: block; padding-block: 12px; user-select: all; }
+.remove-panel > * + *, .ai-config > * + * { border: 0; }
+.release-details { padding: 8px 0 14px; }
+.release-details p { white-space: pre-wrap; max-height: 32dvh; overflow: auto; overflow-wrap: anywhere; }
+.ai-config { display: grid; gap: 12px; padding-block: 16px; }
+.ai-config > div:first-child { color: var(--accent); }
+.ai-config p, .ai-config small { margin: 0; }
+.ai-config .manage-input { margin-top: 7px; background: var(--canvas); }
+.ai-space { display: flex; flex-direction: column; height: 100%; }
+.ai-endpoint { justify-content: space-between; padding: 10px 14px; border-radius: 12px; background: var(--surface); }
+.ai-scroll { overflow: auto; flex: 1; padding-bottom: 10px; }
+.ai-turn { width: fit-content; max-width: 89%; padding: 10px 13px; margin-top: 13px; border-radius: 15px; line-height: 1.6; white-space: pre-wrap; background: var(--surface); user-select: text; }
+.ai-turn.mine { margin-left: auto; background: var(--own-bubble); }
+.ai-compose { padding-top: 6px; }
+.ai-compose textarea { flex: 1; resize: none; }
+.text-bubble { text-align: left; user-select: none; -webkit-touch-callout: none; touch-action: pan-y; }
+.text-bubble[aria-pressed=true] { outline: 2px solid var(--accent); }
+.text-bubble > svg { margin-right: 6px; vertical-align: middle; color: var(--accent); }
+.quoted-text { display: block; margin-bottom: 5px; padding-left: 8px; border-left: 3px solid var(--accent); font-size: .83rem; opacity: .8; }
+.recalled-note { text-align: center; color: var(--muted); font-size: .8rem; }
+.action-panel { padding: 16px; }
+.action-panel p { line-height: 1.5; color: var(--muted); font-size: .9rem; }
+.text-excerpt, .quote-draft { font-size: .85rem; color: var(--muted); }
+.text-excerpt span, .quote-draft span { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.text-options { display: grid; grid-auto-columns: minmax(0,1fr); grid-auto-flow: column; gap: 3px; }
+.text-options button { border-radius: 12px; background: var(--canvas); min-height: 66px; display: grid; justify-items: center; align-content: center; font-size: .85rem; gap: 6px; }
+.text-options button:is(:hover,:active) { background: var(--accent-soft); }
+.text-options svg { width: 21px; height: 21px; }
+.multi-bar, .quote-draft { flex: none; background: var(--surface); padding: 2px 14px; border-top: 1px solid var(--line); }
+.multi-bar { justify-content: space-between; font-size: .9rem; }
+.multi-bar button { min-height: 44px; }
+@media (pointer: coarse), (max-width: 760px) {
+  .action-shade { align-items: end; }
+  .settings-group { padding-inline: clamp(10px,3.8vw,16px); }
+  .topbar-actions { flex: none; }
+  .composer textarea { max-height: min(96px, 26dvh); }
+  .app-shell { padding-inline: env(safe-area-inset-left) env(safe-area-inset-right); }
+}
+@media (max-width: 365px) {
+  .topbar .avatar-large, .topbar .title-icon, .settings-row.admin-row .avatar { display: none; }
+  .topbar-actions .icon-button, .composer-tools .icon-button { width: 36px; }
+  .topbar-actions, .conversation-title, .topbar, .settings-row { gap: 3px; }
+  .send-button { min-width: 52px; padding-inline: 6px; }
+  .message-avatar { height: 26px; width: 26px; }
+  .bubble-wrap { max-width: calc(100% - 33px); }
+  .settings-page { padding-inline: 8px; }
+  .text-options button { padding: 0; font-size: .78rem; }
+  .dialog-actions { flex-wrap: wrap; }
+}
+.short-screen .topbar { min-height: 44px; padding-block: env(safe-area-inset-top) 0; }
+.short-screen .manage header { padding-block: 2px; }
+.short-screen .manage h1 { font-size: 1rem; }
+.short-screen .ai-endpoint { padding-block: 2px; font-size: .8rem; }
+.short-screen .ai-compose textarea { height: 46px; }
+.short-screen .composer-area { padding-block: 2px max(2px, env(safe-area-inset-bottom)); }
+.short-screen .security-strip span { display: none; }

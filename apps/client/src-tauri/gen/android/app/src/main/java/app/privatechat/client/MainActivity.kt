@@ -35,6 +35,26 @@ class MainActivity : TauriActivity() {
     return enabled && !blocked
   }
 
+  @Keep
+  @Suppress("DEPRECATION")
+  fun installUpdate(): Int {
+    val apk = java.io.File(cacheDir, "PrivateChat-update.apk")
+    val flags = android.content.pm.PackageManager.GET_SIGNATURES
+    val installed = packageManager.getPackageInfo(packageName, flags)
+    val update = packageManager.getPackageArchiveInfo(apk.absolutePath, flags) ?: return 0
+    val signers = installed.signatures ?: return 0
+    if (update.packageName != packageName || update.versionCode <= installed.versionCode ||
+        signers.isEmpty() || !signers.contentEquals(update.signatures)) return 0
+    if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+      startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+      return 2
+    }
+    val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.fileprovider", apk)
+    startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+      .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+    return 1
+  }
+
   override fun onStart() {
     super.onStart()
     InboxAlerts.visible(this, true)

@@ -125,6 +125,37 @@ impl RelayClient {
         Ok(())
     }
 
+    pub(crate) async fn admin_members(
+        &self,
+        mailbox: &DeviceMailbox,
+        after: &str,
+    ) -> Result<Vec<crate::client::AdminMember>, RelayError> {
+        let response = self
+            .request(Method::GET, "v1/admin/members", Some(&mailbox.read_token))
+            .query(&[("after", after)])
+            .send()
+            .await?;
+        Self::parse_success(response).await
+    }
+
+    pub(crate) async fn remove_member(
+        &self,
+        mailbox: &DeviceMailbox,
+        id: &str,
+    ) -> Result<(), RelayError> {
+        validate_id(id)?;
+        let response = self
+            .request(
+                Method::DELETE,
+                &format!("v1/admin/members/{id}"),
+                Some(&mailbox.read_token),
+            )
+            .send()
+            .await?;
+        Self::expect_success(response).await?;
+        Ok(())
+    }
+
     pub(crate) async fn members(
         &self,
         mailbox: &DeviceMailbox,

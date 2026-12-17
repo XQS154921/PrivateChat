@@ -4,8 +4,12 @@ import { AttachmentCard, type Action } from "./AttachmentCard";
 import { avatarTone, initial } from "./avatar";
 import { call, clock, day, preview, type Contact, type FileView, type Message } from "./api";
 
+import { useTextActions, type TextControls } from "./TextActions";
+
 type HistoryPage = { messages: Message[]; hasOlder: boolean };
+
 type Props = {
+  textControls: TextControls;
   active: Contact;
   localName: string;
   avatar: string;
@@ -28,7 +32,7 @@ const atBottom = (node: HTMLElement) =>
 
 export function Conversation({
   active, localName, avatar, revision, foreground, jump, demoMessages, working, sending, act, retry,
-  verify, refreshUnread, failed,
+  textControls, verify, refreshUnread, failed,
 }: Props) {
   const peer = active.mailboxId;
   const [history, setHistory] = useState(emptyHistory);
@@ -41,6 +45,7 @@ export function Conversation({
   const anchor = useRef<{ seq: number; top: number } | null>(null);
   const readThrough = useRef(0);
   const messages = preview ? demoMessages : history.messages;
+  const actions = useTextActions(messages, peer, textControls, failed);
   const latest = messages.at(-1)?.seq;
   const hasMessages = messages.length > 0;
   const loadedFrom = useEffectEvent(() => history.messages[0]?.seq ?? null);
@@ -146,13 +151,12 @@ export function Conversation({
           {(!index || day(message.at) !== day(messages[index - 1].at)) && <div className="conversation-meta">
             <span className="date-pill">{day(message.at)}</span>
           </div>}
+          {message.state === "recalled" ? <div className="recalled-note">{message.body}</div> :
           <div className={`message-row ${message.mine ? "mine" : "theirs"}`}>
             <span className={`avatar message-avatar ${message.mine ? "avatar-self" : avatarTone(peer)}`}
               aria-hidden="true">{message.mine && avatar ? <img src={avatar} alt=""/> : initial(message.mine ? localName : active.displayName)}</span>
             <div className={`bubble-wrap ${message.mine ? "own-bubble-wrap" : ""}`}>
-              <div className="message-bubble">
-                {message.file ? <AttachmentCard message={message} act={act} working={working.includes(message.file.id)}/> : message.body}
-              </div>
+              {message.file ? <div className="message-bubble"><AttachmentCard message={message} act={act} working={working.includes(message.file.id)}/></div> : actions.textBubble(message)}
               <div className="message-time">
                 {clock(message.at)}
                 {message.mine && !message.file && (
@@ -164,10 +168,11 @@ export function Conversation({
                 )}
               </div>
             </div>
-          </div>
+          </div>}
         </div>)}
       </div>}
     </section>
+    {actions.sheet}
     {!atLatest && active.unread > 0 && <div className="jump-to-latest">
       <button className="older" onClick={jumpToLatest}><ChevronDown size={15}/>{active.unread} 条未读消息</button>
     </div>}

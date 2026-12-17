@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, Bell, ChevronRight, ExternalLink, Github, Palette, Puzzle, Server } from "lucide-react";
+import { ArrowLeft, Bell, ChevronRight, ExternalLink, Github, Palette, Puzzle, Server, Bot, ShieldCheck } from "lucide-react";
 import { call, friendly, preview, type Snapshot } from "./api";
+import { UpdatePanel } from "./UpdatePanel";
 import { initial } from "./avatar";
 import { ExportChat, type useChatExport } from "./ChatTools";
 import { version } from "../package.json";
@@ -30,7 +31,8 @@ function NotificationSettings() {
   }}><Bell size={20}/><span>消息通知<small>{status}</small></span><ChevronRight size={18}/></button>;
 }
 
-export function Settings({ snapshot, avatar, history, back, customize, plugins, connect, edit, offline, refresh, refreshing }: {
+export function Settings({ snapshot, avatar, history, back, customize, plugins, connect, edit, offline, refresh, refreshing, admin, ai, aiEnabled }: {
+  admin: () => void; ai: () => void; aiEnabled: boolean;
   snapshot: Snapshot;
   avatar: string;
   history: ReturnType<typeof useChatExport>;
@@ -64,6 +66,7 @@ export function Settings({ snapshot, avatar, history, back, customize, plugins, 
       <button className="settings-row" onClick={plugins}>
         <Puzzle size={20}/><span>插件管理<small>导入模板，管理聊天工具</small></span><ChevronRight size={18}/>
       </button>
+      <button className="settings-row" onClick={ai}><Bot size={20}/><span>AI 对话<small>{aiEnabled ? "进入独立对话" : "已关闭 · 可选的独立对话窗口"}</small></span><ChevronRight size={18}/></button>
     </section>
     <h2>中继服务器</h2>
     <section className="settings-group">
@@ -77,6 +80,9 @@ export function Settings({ snapshot, avatar, history, back, customize, plugins, 
           {refreshing ? "检查中…" : "检查连接"}
         </button> : <button className="primary-button" onClick={connect}>连接</button>}
       </div>
+      {snapshot.mailboxId && <button className="settings-row" onClick={admin}>
+        <ShieldCheck size={20}/><span>服务器管理<small>管理员查看和移除成员设备</small></span><ChevronRight size={18}/>
+      </button>}
     </section>
     <h2>导出聊天记录</h2>
     <section className="settings-group settings-select">
@@ -97,6 +103,7 @@ export function Settings({ snapshot, avatar, history, back, customize, plugins, 
         }
       }}><Github size={20}/><span>GitHub 项目<small>{project}</small></span><ExternalLink size={17}/></a>
       {error && <p role="alert">{error}</p>}
+      <UpdatePanel/>
       <div className="settings-version"><span>客户端版本</span><strong>{version}</strong></div>
     </section>
     <p>同一服务器的成员可以看到你的昵称、设备地址和在线状态。身份凭证和聊天记录仅保存在本机。导出包用于阅读，不能恢复设备身份。卸载应用会丢失本机数据。</p>

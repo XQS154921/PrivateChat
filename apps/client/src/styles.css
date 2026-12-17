@@ -439,7 +439,7 @@ button { touch-action: manipulation; }
 .attachment-recipients .recipient-row { min-height: 50px; flex-direction: row; }
 .attachment-recipients .avatar { width: 32px; height: 32px; border-radius: 10px; font-size: .8rem; }
 
-@media (max-width: 680px), (pointer: coarse) and (max-height: 480px) {
+@media (max-width: 760px), (pointer: coarse) and (max-height: 540px) {
   .app-shell { grid-template: "sidebar" minmax(0, 1fr) "rail" auto / minmax(0, 1fr); }
   .app-shell.mobile-chat-open { grid-template: "chat" minmax(0, 1fr) / minmax(0, 1fr); }
   .main-panel, .mobile-chat-open .workspace-rail, .mobile-chat-open .sidebar { display: none; }

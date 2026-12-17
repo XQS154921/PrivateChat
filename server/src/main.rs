@@ -16,7 +16,12 @@ async fn main() -> anyhow::Result<()> {
         enrollment,
         configured_storage_quota()?,
     )
-    .await?;
+    .await?
+    .with_admin_mailbox(&match std::env::var("RELAY_ADMIN_MAILBOX_ID") {
+        Ok(id) => id,
+        Err(std::env::VarError::NotPresent) => String::new(),
+        Err(err) => return Err(err.into()),
+    })?;
     spawn_cleanup_task(state.clone());
     let bind = configured_bind()?;
     let listener = TcpListener::bind(bind).await?;

@@ -71,16 +71,24 @@ grep -qxF '# custom proxy' "$CADDY_CONFIG"
 python3 - "$DATA_DIR/relay.sqlite" <<'PY'
 import sqlite3,sys
 with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("CREATE TABLE mailboxes(id TEXT PRIMARY KEY)")
+    db.execute("INSERT INTO mailboxes VALUES('11111111-1111-4111-8111-111111111111')")
     db.execute("CREATE TABLE history(id INTEGER)")
     db.execute("INSERT INTO history VALUES(42)")
 PY
-upgrade_relay
+if ( set -e; prepare_admin_config 11111111-1111-4111-8111-222222222222 ) 2>/dev/null; then exit 1; fi
+cmp "$CONFIG_DIR/relay.env" "$sandbox/expected.env"
+upgrade_relay 11111111-1111-4111-8111-111111111111
+grep -qxF 'RELAY_ADMIN_MAILBOX_ID=11111111-1111-4111-8111-111111111111' "$CONFIG_DIR/relay.env"
+grep -qxF 'RELAY_ENROLLMENT_TOKEN=example-test-configuration-keep-on-upgrade' "$CONFIG_DIR/relay.env"
+cp "$CONFIG_DIR/relay.env" "$sandbox/expected.env"
 grep -qx v2 "$BIN"
 cmp "$CONFIG_DIR/relay.env" "$sandbox/expected.env"
 grep -qxF '# custom proxy' "$CADDY_CONFIG"
 build_version=v3
 wait_for_relay() { return 1; }
-if ( set -e; upgrade_relay ) 2>/dev/null; then exit 1; fi
+if ( set -e; upgrade_relay off ) 2>/dev/null; then exit 1; fi
+cmp "$CONFIG_DIR/relay.env" "$sandbox/expected.env"
 grep -qx v2 "$BIN"
 python3 - "$INSTALL_DIR"/backup-*/relay.sqlite "$DATA_DIR/relay.sqlite" <<'PY'
 import sqlite3,sys

@@ -1,3 +1,4 @@
+mod admin;
 mod files;
 mod mailboxes;
 mod members;
@@ -45,6 +46,9 @@ const DEFAULT_POLL_LIMIT: i64 = 50;
 #[derive(Clone)]
 pub struct AppState {
     db: SqlitePool,
+    admin_mailbox: Option<String>,
+    // Hold through authentication and insert so a removed sender cannot enqueue more work.
+    membership: Arc<RwLock<()>>,
     files_dir: Arc<PathBuf>,
     enrollment_token_hash: Option<String>,
     max_storage_bytes: u64,
@@ -87,12 +91,17 @@ impl AppState {
             "CREATE INDEX IF NOT EXISTS messages_inbox_seq ON messages(mailbox_id, seq)",
             "CREATE INDEX IF NOT EXISTS messages_expiry ON messages(expires_at)",
             "CREATE TABLE IF NOT EXISTS files (id TEXT PRIMARY KEY, sender_mailbox_id TEXT NOT NULL REFERENCES mailboxes(id), total_size INTEGER NOT NULL, chunk_size INTEGER NOT NULL, chunk_count INTEGER NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, deleted_at INTEGER NULL)",
+            "CREATE TABLE IF NOT EXISTS pending_file_cleanup (id TEXT PRIMARY KEY)",
+            "CREATE INDEX IF NOT EXISTS files_sender ON files(sender_mailbox_id)",
             "CREATE INDEX IF NOT EXISTS files_expiry ON files(expires_at)",
             "CREATE TABLE IF NOT EXISTS file_recipients (file_id TEXT NOT NULL REFERENCES files(id) ON DELETE CASCADE, mailbox_id TEXT NOT NULL REFERENCES mailboxes(id), completed_at INTEGER NULL, PRIMARY KEY(file_id, mailbox_id))",
+            "CREATE INDEX IF NOT EXISTS recipients_mailbox ON file_recipients(mailbox_id)",
             "CREATE TABLE IF NOT EXISTS file_chunks (file_id TEXT NOT NULL REFERENCES files(id) ON DELETE CASCADE, chunk_index INTEGER NOT NULL, byte_size INTEGER NOT NULL, sha256 TEXT NOT NULL, PRIMARY KEY(file_id, chunk_index))",
         ] { sqlx::query(sql).execute(&db).await?; }
         let state = Self {
             db,
+            admin_mailbox: None,
+            membership: Arc::new(RwLock::new(())),
             files_dir: Arc::new(files_dir),
             enrollment_token_hash: (!enrollment_token.is_empty())
                 .then(|| token_hash(&enrollment_token)),
@@ -125,6 +134,7 @@ impl AppState {
         lock
     }
     async fn cleanup_expired(&self) -> anyhow::Result<()> {
+        self.drain_file_cleanup().await?;
         let now = now_epoch();
         sqlx::query("DELETE FROM messages WHERE expires_at <= ?")
             .bind(now)
@@ -153,6 +163,7 @@ impl AppState {
 enum ApiError {
     BadRequest(&'static str),
     Unauthorized,
+    Forbidden,
     NotFound,
     Conflict(&'static str),
     TooLarge,
@@ -168,6 +179,7 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, error) = match self {
             Self::BadRequest(s) => (StatusCode::BAD_REQUEST, s),
+            Self::Forbidden => (StatusCode::FORBIDDEN, "administrator device required"),
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
             Self::NotFound => (StatusCode::NOT_FOUND, "not found"),
             Self::Conflict(s) => (StatusCode::CONFLICT, s),
@@ -316,6 +328,8 @@ pub fn router(state: AppState) -> axum::Router {
             post(members::heartbeat).layer(axum::extract::DefaultBodyLimit::max(2048)),
         )
         .route("/v1/members", get(members::list))
+        .route("/v1/admin/members", get(admin::list))
+        .route("/v1/admin/members/{id}", delete(admin::remove))
         .route(
             "/v1/mailboxes/{mailbox_id}/messages",
             post(mailboxes::send_message).get(mailboxes::poll_messages),

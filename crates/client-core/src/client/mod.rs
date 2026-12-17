@@ -145,7 +145,45 @@ pub struct Client {
         Mutex<std::collections::HashMap<String, std::sync::Arc<std::sync::atomic::AtomicBool>>>,
     slots: tokio::sync::Semaphore,
 }
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdminMember {
+    pub mailbox_id: String,
+    pub display_name: Option<String>,
+    pub created_at: i64,
+    pub last_seen: Option<i64>,
+    pub online: bool,
+}
+
 impl Client {
+    pub async fn admin_members(&self) -> Result<Vec<AdminMember>> {
+        let me = self.session()?;
+        let mut members = Vec::new();
+        let mut after = String::new();
+        loop {
+            let page = me.relay.admin_members(&me.account.mailbox, &after).await?;
+            let last = page.len() < 100;
+            for member in page {
+                if member.mailbox_id <= after || Uuid::parse_str(&member.mailbox_id).is_err() {
+                    return Err(Error::Input("服务器成员数据异常"));
+                }
+                after.clone_from(&member.mailbox_id);
+                members.push(member);
+            }
+            if last {
+                return Ok(members);
+            }
+        }
+    }
+
+    pub async fn remove_member(&self, id: &str) -> Result<()> {
+        let me = self.session()?;
+        if id == me.account.mailbox.mailbox_id {
+            return Err(Error::Input("不能移除管理员自己"));
+        }
+        Ok(me.relay.remove_member(&me.account.mailbox, id).await?)
+    }
+
     pub fn open(dir: impl AsRef<Path>) -> Result<Self> {
         let dir = dir.as_ref().to_owned();
         std::fs::create_dir_all(&dir)?;
@@ -407,7 +445,7 @@ impl Client {
             return Ok(Snapshot::default());
         };
         let db = self.db()?;
-        let mut stmt=db.prepare("SELECT c.peer,c.label,c.verified,substr(m.body,1,70),m.at,(SELECT COUNT(*) FROM messages u WHERE u.peer=c.peer AND u.unread=1) FROM contacts c LEFT JOIN messages m ON m.rowid=(SELECT max(rowid) FROM messages t WHERE t.peer=c.peer) ORDER BY m.rowid DESC,c.rowid DESC")?;
+        let mut stmt=db.prepare("SELECT c.peer,c.label,c.verified,substr(m.body,1,70),m.at,(SELECT COUNT(*) FROM messages u WHERE u.peer=c.peer AND u.unread=1) FROM contacts c LEFT JOIN messages m ON m.rowid=(SELECT max(rowid) FROM messages t WHERE t.peer=c.peer AND t.state<>'hidden') ORDER BY m.rowid DESC,c.rowid DESC")?;
         let mut rows = stmt.query([])?;
         let mut contacts = Vec::new();
         while let Some(r) = rows.next()? {

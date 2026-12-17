@@ -42,7 +42,7 @@ fn archive_error(_: zip::result::ZipError) -> Error {
 impl Client {
     pub fn has_messages(&self, peer: &str) -> Result<bool> {
         Ok(self.db()?.query_row(
-            "SELECT EXISTS(SELECT 1 FROM messages WHERE peer=?)",
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE peer=? AND state<>'hidden')",
             [peer],
             |r| r.get(0),
         )?)
@@ -61,7 +61,7 @@ impl Client {
         )?;
         let snapshot = db.transaction()?;
         let label: String = snapshot.query_row(
-            "SELECT label FROM contacts WHERE peer=? AND EXISTS(SELECT 1 FROM messages WHERE peer=contacts.peer)",
+            "SELECT label FROM contacts WHERE peer=? AND EXISTS(SELECT 1 FROM messages WHERE peer=contacts.peer AND state<>'hidden')",
             [peer], |row| row.get(0)).optional()?.ok_or(Error::Input("该会话没有可导出的消息"))?;
         let label = escape(&label);
         let mut result = ExportSummary {
@@ -129,7 +129,7 @@ impl Client {
         writeln!(zip, "<p>按本机时间显示，附件位于 files 文件夹。</p>")?;
         let mut query = snapshot.prepare(
             "SELECT mine,body,datetime(at,'unixepoch','localtime'),m.file,coalesce(f.state,m.state),m.expires
-             FROM messages m LEFT JOIN files f ON m.file=f.id WHERE peer=? ORDER BY seq")?;
+             FROM messages m LEFT JOIN files f ON m.file=f.id WHERE peer=? AND m.state<>'hidden' ORDER BY seq")?;
         let now = now();
         let mut messages = query.query([peer])?;
         let mut count = 0;

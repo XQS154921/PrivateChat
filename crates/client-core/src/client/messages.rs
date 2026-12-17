@@ -25,6 +25,7 @@ pub(super) struct Envelope {
 #[derive(Serialize, Deserialize)]
 pub(super) enum Content {
     Text(String),
+    Recall,
     ContactRequest {
         display_name: String,
     },
@@ -83,7 +84,7 @@ impl Client {
         };
         let mut stmt = db.prepare(
             "SELECT seq,mine,body,at,state,file,expires FROM messages
-            WHERE peer=? AND seq<? AND seq>=? AND (NOT ? OR file IS NOT NULL)
+            WHERE peer=? AND state<>'hidden' AND seq<? AND seq>=? AND (NOT ? OR file IS NOT NULL)
             AND (?5='' OR instr(lower(body),lower(?5))>0) ORDER BY seq DESC LIMIT ?6",
         )?;
         let mut rows = stmt.query(params![
@@ -120,7 +121,7 @@ impl Client {
         }
         if let Some(from) = from {
             has_older = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM messages WHERE peer=? AND seq<?)",
+                "SELECT EXISTS(SELECT 1 FROM messages WHERE peer=? AND state<>'hidden' AND seq<?)",
                 params![peer, from.min(before.unwrap_or(i64::MAX))],
                 |row| row.get(0),
             )?;
@@ -171,6 +172,47 @@ impl Client {
         self.dispatch(&peer, &mid, Content::Text(text)).await
     }
     pub(super) async fn dispatch(&self, peer: &str, mid: &str, content: Content) -> Result<()> {
+        self.submit_envelope(peer, mid, content).await?;
+        self.db()?.execute(
+            "UPDATE messages SET state='sent' WHERE peer=? AND mine=1 AND mid=? AND state NOT IN ('hidden','recalled')",
+            params![peer, mid],
+        )?;
+        Ok(())
+    }
+
+    pub async fn recall_text(&self, peer: &str, seq: i64) -> Result<()> {
+        let mid: String = self.db()?.query_row(
+            "SELECT mid FROM messages WHERE peer=? AND seq=? AND mine=1 AND file IS NULL AND state='sent'",
+            params![peer,seq], |row| row.get(0)
+        ).optional()?.ok_or(Error::Input("只能撤回自己已发送的文字"))?;
+        self.submit_envelope(peer, &mid, Content::Recall).await?;
+        self.db()?.execute(
+            "UPDATE messages SET state='recalled',body='你撤回了一条消息' WHERE peer=? AND seq=? AND state='sent'",
+            params![peer,seq],
+        )?;
+        Ok(())
+    }
+
+    pub fn hide_text(&self, peer: &str, seqs: &[i64]) -> Result<()> {
+        if seqs.is_empty() || seqs.len() > 100 {
+            return Err(Error::Input("每次可删除 1 至 100 条文字消息"));
+        }
+        let mut db = self.db()?;
+        let tx = db.transaction()?;
+        for seq in seqs {
+            let updated=tx.execute(
+                "UPDATE messages SET state='hidden',body='',unread=0 WHERE peer=? AND seq=? AND file IS NULL",
+                params![peer,seq],
+            )?;
+            if updated == 0 {
+                return Err(Error::Input("只能删除本会话的文字消息"));
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    async fn submit_envelope(&self, peer: &str, mid: &str, content: Content) -> Result<()> {
         let me = self.session()?;
         let to = {
             let db = self.db()?;
@@ -189,10 +231,6 @@ impl Client {
         me.relay
             .send_ciphertext(&me.account.mailbox, peer, &wire)
             .await?;
-        self.db()?.execute(
-            "UPDATE messages SET state='sent' WHERE peer=? AND mine=1 AND mid=?",
-            params![peer, mid],
-        )?;
         Ok(())
     }
     // The encrypted message ID is stable across network retries. Relay IDs are untrusted.
@@ -209,6 +247,18 @@ impl Client {
             return Ok(false);
         };
         let mid = envelope.mid.to_string();
+        // Match only incoming text from this verified peer. A tombstone also covers
+        // reordering and retransmission, including when the original never arrived.
+        if matches!(envelope.content, Content::Recall) {
+            return Ok(db.execute(
+                "INSERT INTO messages(peer,mid,mine,body,at,state,unread,expires)
+                 VALUES(?,?,0,'对方撤回了一条消息',?,'recalled',0,?)
+                 ON CONFLICT DO UPDATE SET state='recalled',body=excluded.body,unread=0
+                 WHERE messages.mine=0 AND messages.peer=excluded.peer AND messages.mid=excluded.mid
+                 AND messages.file IS NULL AND messages.state='received'",
+                params![peer, mid, now(), now() + 7 * 86400],
+            )? > 0);
+        }
         if db.query_row(
             "SELECT EXISTS(SELECT 1 FROM messages WHERE peer=? AND mine=0 AND mid=?)",
             params![peer, mid],

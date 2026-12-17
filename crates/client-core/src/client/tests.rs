@@ -593,3 +593,38 @@ fn archive_is_readable_complete_and_does_not_include_private_tables() {
     client.mark_read("a", 66).unwrap();
     assert_eq!(client.unread_summary().unwrap(), (0, 0));
 }
+
+#[tokio::test]
+async fn text_recall_is_authenticated_scoped_and_survives_offline_delivery() {
+    let (_dir, a, b, c) = devices().await;
+    let (aid, bid) = pair(&a, &b);
+    let (_, cid) = pair(&a, &c);
+    let seq = a.queue_text(&bid, "旧内容").unwrap();
+    assert!(a.recall_text(&bid, seq).await.is_err());
+    a.send_text(seq).await.unwrap();
+    assert!(a.recall_text(&cid, seq).await.is_err());
+    a.recall_text(&bid, seq).await.unwrap();
+    b.poll().await.unwrap();
+    let msgs = b.history(&aid, None).unwrap();
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(msgs[0].state, "recalled");
+    assert_eq!(b.unread_summary().unwrap().0, 0);
+    assert!(b.recall_text(&aid, msgs[0].seq).await.is_err());
+    let seq = a.queue_text(&bid, "稍后删除").unwrap();
+    a.send_text(seq).await.unwrap();
+    b.poll().await.unwrap();
+    let last = b.history(&aid, None).unwrap().pop().unwrap();
+    assert!(b.hide_text(&aid, &[last.seq, 99999]).is_err());
+    assert_eq!(b.unread_summary().unwrap().0, 1);
+    b.hide_text(&aid, &[last.seq]).unwrap();
+    a.recall_text(&bid, seq).await.unwrap();
+    b.poll().await.unwrap();
+    assert_eq!(b.history(&aid, None).unwrap().len(), 1);
+    assert_eq!(b.unread_summary().unwrap().0, 0);
+    assert!(!a
+        .snapshot()
+        .unwrap()
+        .contacts
+        .iter()
+        .any(|x| x.last == "稍后删除"));
+}

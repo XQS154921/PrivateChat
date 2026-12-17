@@ -67,11 +67,33 @@ build_relay() {
   install -o root -g root -m 0755 "$work/source/target/release/private-chat-relay" "$work/relay.new"
 }
 
+# Only an operator with access to this host can nominate a registered device.
+prepare_admin_config() {
+  local id=$1
+  if [[ "$id" != off ]]; then
+    python3 - "$DATA_DIR/relay.sqlite" "$id" <<'PY' || return 1
+import sqlite3, sys, uuid
+mailbox = sys.argv[2]
+if str(uuid.UUID(mailbox)) != mailbox:
+    sys.exit("Use the exact lowercase device mailbox ID.")
+with sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True) as db:
+    if not db.execute("SELECT 1 FROM mailboxes WHERE id=?", (mailbox,)).fetchone():
+        sys.exit("Administrator device not registered on this relay.")
+PY
+  fi
+  cp -p "$CONFIG_DIR/relay.env" "$work/admin.env"
+  sed -E '/^[[:space:]]*RELAY_ADMIN_MAILBOX_ID[[:space:]]*=/d' "$CONFIG_DIR/relay.env" > "$work/admin.env"
+  if [[ "$id" != off ]]; then
+    printf '\nRELAY_ADMIN_MAILBOX_ID=%s\n' "$id" >> "$work/admin.env"
+  fi
+}
+
 upgrade_relay() {
   local backup
   [[ -x "$BIN" && -f "$CONFIG_DIR/relay.env" && -f "$DATA_DIR/relay.sqlite" ]] ||
     fail "Existing installation not found. Run without --upgrade to install."
   systemctl is-active --quiet private-chat-relay || fail "Existing relay is not running."
+  if [[ -n "${1:-}" ]]; then prepare_admin_config "$1"; fi
   build_relay
   backup=$(mktemp -d "$INSTALL_DIR/backup-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXXXX")
   cp -a "$BIN" "$backup/relay"
@@ -84,9 +106,14 @@ with sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True) as src, sqlit
         raise RuntimeError("Database backup check failed")
 PY
   log "Backup verified: $backup"
+  if [[ -f "$work/admin.env" ]]; then
+    install -o root -g "$SERVICE_USER" -m 0640 "$work/admin.env" "$CONFIG_DIR/relay.env.new"
+    mv -f "$CONFIG_DIR/relay.env.new" "$CONFIG_DIR/relay.env"
+  fi
   mv -f "$work/relay.new" "$BIN"
   if ! systemctl restart private-chat-relay || ! wait_for_relay; then
     log "Upgrade failed. Restoring the previous program."
+    cp -a "$backup/relay.env" "$CONFIG_DIR/relay.env"
     cp -a "$backup/relay" "$work/restore"
     mv -f "$work/restore" "$BIN"
     systemctl restart private-chat-relay
@@ -188,7 +215,7 @@ install_relay() {
 }
 
 main() {
-  [[ "$#" -eq 0 || ( "$#" -eq 1 && "${1:-}" == --upgrade ) ]] || fail "Usage: bash install.sh [--upgrade]"
+  [[ "$#" -eq 0 || ( "$#" -le 2 && "${1:-}" == --upgrade ) ]] || fail "Usage: bash install.sh [--upgrade [ADMIN_MAILBOX_ID|off]]"
   [[ $(id -u) == 0 ]] || fail "Run as root."
   [[ $(uname -m) =~ ^(x86_64|aarch64)$ ]] || fail "Expected x86_64 or aarch64."
   [[ -d /run/systemd/system && -r /etc/os-release ]] || fail "A Debian/Ubuntu server with systemd is required."
@@ -206,7 +233,7 @@ main() {
   work=$(mktemp -d "$INSTALL_DIR/.build.XXXXXXXX")
   trap 'rm -rf -- "$work"' EXIT
   if [[ "${1:-}" == --upgrade ]]; then
-    upgrade_relay
+    upgrade_relay "${2:-}"
   else
     install_relay
   fi
