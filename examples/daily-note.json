@@ -1,0 +1,12 @@
+{
+  "apiVersion": 1,
+  "id": "example.daily-note",
+  "name": "日常小记",
+  "version": "1.0.0",
+  "description": "快速回复或为草稿加上日期和时间。",
+  "actions": [
+    { "label": "稍后回复", "insert": "收到，我稍后回复。" },
+    { "label": "插入时间", "template": "{{date}} {{time}}" },
+    { "label": "添加记录", "template": "【{{date}} {{time}}】\\n{{text}}" }
+  ]
+}

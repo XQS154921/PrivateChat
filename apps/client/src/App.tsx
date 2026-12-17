@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState, type FormEvent } from "react";
 import { onBackButtonPress } from "@tauri-apps/api/app";
-import { ArrowLeft, Check, ChevronRight, Palette, Clipboard, KeyRound, LockKeyhole, MessageCircle, MessageSquareMore, RefreshCw, Server, Settings2, ShieldAlert, ShieldCheck, UserPlus, X } from "lucide-react";
+import { ArrowLeft, Check, Palette, Clipboard, KeyRound, LockKeyhole, MessageCircle, MessageSquareMore, RefreshCw, Server, Settings2, ShieldAlert, ShieldCheck, UserPlus, X } from "lucide-react";
 import type { Action } from "./AttachmentCard";
 import { AttachmentDialog, type AttachmentDialogHandle, type AttachmentMode } from "./AttachmentDialog";
 import { Conversation } from "./Conversation";
@@ -12,13 +12,15 @@ import { useAppPresence, useInboxPolling } from "./useInboxPolling";
 import { call, empty, friendly, preview, type FileView, type Snapshot } from "./api";
 import { avatarTone, initial as first } from "./avatar";
 import { demoSnapshot, demoThreads } from "./demo";
-import { version } from "../package.json";
+import { Settings, useChatExport } from "./Settings";
+import { useMembers, type ServerMember } from "./Members";
 import { useAppearance } from "./appearance/preferences";
 import { AppearancePanel } from "./appearance/AppearancePanel";
 import "./styles.css";
 import "./appearance/appearance.css";
+import "./settings.css";
 
-const titles = { connect: "连接自建服务器", contact: "添加联系人", device: "本机设备", appearance: "个性化", verify: "核验设备身份", revoke: "撤销文件", image: "查看图片" };
+const titles = { connect: "连接自建服务器", contact: "添加联系人", device: "设置", appearance: "个性化", verify: "核验设备身份", revoke: "撤销文件", image: "查看图片" };
 type Modal = keyof typeof titles;
 
 function App() {
@@ -27,6 +29,7 @@ function App() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const appearance = useAppearance();
+  const historyExport = useChatExport();
   const [modal, setModal] = useState<Modal | null>(null);
   const [peer, setPeer] = useState(preview ? demoSnapshot.contacts[0].mailboxId : "");
   const [query, setQuery] = useState("");
@@ -54,14 +57,20 @@ function App() {
   const active = snapshot.contacts.find(c => c.mailboxId === peer);
   const draft = drafts[peer] ?? "";
   const configured = !!snapshot.mailboxId;
+  const directory = useMembers(configured && visible, view === "contacts");
+  const fromSettings = useRef(false);
   const open = (next: Modal | null) => {
     setError("");
+    fromSettings.current = modal === "device";
     setModal(next);
     if (next !== "appearance") appearance.discard();
     if (next !== "image") setPicture("");
     if (next === "contact" || next === null) setInvite("");
   };
-  const dismissModal = () => open(modal === "appearance" ? "device" : null);
+  const dismissModal = () => {
+    const goToSettings = modal === "appearance" || (modal === "connect" && fromSettings.current);
+    open(goToSettings ? "device" : null);
+  };
   const failed = useCallback((e: unknown) => setError(friendly(e)), []);
   const requestJump = (id: string) =>
     setJumps(values => ({ ...values, [id]: (values[id] ?? 0) + 1 }));
@@ -126,10 +135,10 @@ function App() {
     return () => clearTimeout(timer);
   }, [notice]);
   useEffect(() => {
-    if (!modal) return;
+    if (!modal || pluginEntry) return;
     const dialog = dialogRef.current!;
     const last = document.activeElement as HTMLElement;
-    const controls = () => [...dialog.querySelectorAll<HTMLElement>("button:enabled,input:enabled:not([hidden]),textarea:enabled")];
+    const controls = () => [...dialog.querySelectorAll<HTMLElement>("button:enabled,input:enabled:not([hidden]),textarea:enabled,a[href],summary")].filter(el => el.getClientRects().length);
     controls()[0]?.focus();
     function key(e: KeyboardEvent) {
       if (e.key === "Escape") dismissModal();
@@ -141,7 +150,7 @@ function App() {
     }
     document.addEventListener("keydown", key);
     return () => { document.removeEventListener("keydown", key); last?.focus(); };
-  }, [modal]);
+  }, [modal, pluginEntry]);
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (busy) return;
@@ -229,6 +238,18 @@ function App() {
     try { await navigator.clipboard.writeText(invite); setNotice("已复制我的地址卡"); }
     catch { setNotice("请长按或选中地址卡手动复制"); }
   };
+  async function addMember(member: ServerMember) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const id = await call<string>("add_contact", { invite: member.invite, nickname: "" });
+      await refresh();
+      setQuery("");
+      changePeer(id);
+      setNotice("已添加，请与对方核对安全码");
+    } catch (e) { failed(e); }
+    finally { setBusy(false); }
+  }
   async function handleContactRequest(peerId: string, accept: boolean) {
     try {
       await call(accept ? "accept_contact_request" : "reject_contact_request", { peer: peerId });
@@ -238,7 +259,7 @@ function App() {
   }
   if (loading) return <main className="loading-screen"><MessageCircle size={22} />正在打开本机空间…</main>;
   return <div className={`app-shell${mobileOpen ? " mobile-chat-open" : ""}`}>
-    <InboxSidebar snapshot={snapshot} peer={peer} query={query} view={view} offline={offline}
+    <InboxSidebar directory={directory} busy={busy} onAddMember={addMember} snapshot={snapshot} peer={peer} query={query} view={view} offline={offline}
       onSelectView={selectView} onSearch={setQuery} onOpenChat={changePeer} avatar={appearance.value.avatar} onDevice={() => open("device")} onServer={device} onAdd={add} onPlugins={() => setPluginEntry("manage")}
       onRequest={(id, accept) => void handleContactRequest(id, accept)}/>
     <main className="main-panel">
@@ -297,7 +318,11 @@ function App() {
       onAction={applyPluginAction} onClose={() => setPluginEntry(null)}/>}
     {attachmentMode && <AttachmentDialog ref={attachmentDialog} mode={attachmentMode} peer={peer} contacts={snapshot.contacts}
       onClose={() => setAttachmentMode(null)} onEnqueued={queueAttachment}/>}
-    {modal && <div className="modal-backdrop" role="presentation" onMouseDown={e => {if(e.target===e.currentTarget)dismissModal()}}>
+    {modal === "device" && <section ref={dialogRef} className="settings-page" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
+      <Settings snapshot={snapshot} avatar={appearance.value.avatar} history={historyExport} back={dismissModal}
+        customize={() => open("appearance")} plugins={() => setPluginEntry("manage")} connect={() => open("connect")}/>
+    </section>}
+    {modal && modal !== "device" && <div className="modal-backdrop" role="presentation" onMouseDown={e => {if(e.target===e.currentTarget)dismissModal()}}>
       <section key={modal} ref={dialogRef} className={modal === "appearance" ? "dialog appearance-dialog" : "dialog"} role="dialog" aria-modal="true" aria-labelledby="dialog-title">
         <div className="dialog-head">
           <div className="dialog-icon">
@@ -316,7 +341,12 @@ function App() {
         {(modal === "connect" || modal === "contact") && <form className="dialog-form" onSubmit={submit} key={modal}>
           {modal === "connect" ? <>
             <label>中继 HTTPS 地址<input name="relayUrl" type="url" required defaultValue="https://" placeholder="https://chat.example.com" autoComplete="url"/></label>
-            <p className="field-help">服务器只转发密文。不要输入服务器登录密码。</p><label>此设备昵称<input name="displayName" required maxLength={48} placeholder="例如：Windows 电脑"/></label><label>中继设备接入密钥<input name="enrollmentToken" type="password" required minLength={32} autoComplete="off" placeholder="由中继管理员提供"/></label><div className="inline-caution"><ShieldAlert size={15}/>每台设备独立注册；此密钥只在注册时使用。</div>
+            <label>此设备昵称<input name="displayName" required maxLength={48} placeholder="例如：小林的手机"/></label>
+            <p className="field-help">默认无需接入密钥。昵称、设备地址和在线状态将显示给同一服务器的成员。每台设备独立注册。</p>
+            <details className="enrollment-options">
+              <summary>旧版或限制注册的服务器</summary>
+              <label>接入密钥（可选）<input name="enrollmentToken" type="password" autoComplete="off" placeholder="仅在管理员开启限制时填写"/></label>
+            </details>
           </> : <>
             <label>对方分享的 PC2 地址卡<textarea name="invite" required rows={4} placeholder="PC2-…" autoCapitalize="none"/></label><label>本机备注（可选）<input name="nickname" maxLength={48} placeholder="例如：小林的手机"/></label><div className="inline-caution"><ShieldAlert size={15}/>添加地址卡还不够，双方还必须核对安全码。</div>
           </>}
@@ -325,34 +355,6 @@ function App() {
         </form>}
         {modal === "verify" && active && <form className="dialog-form" onSubmit={submit}><div className="verify-device"><strong>{active.displayName}</strong><span>{active.verified ? "本机已确认此设备" : "未核验，不要向对方发送内容"}</span></div><div className="safety-code" aria-label="需要人工核对的安全码">{active.code.split(" ").map((chunk,i)=><span key={i}>{chunk}</span>)}</div><p className="field-help">安全码由双方的公开设备密钥与中继地址生成。请双方独立查看，再通过另一个可信渠道核对。</p>{active.verified ? <div className="inline-caution"><ShieldCheck size={15}/>已核验。若设备密钥变化，请重新核对；密钥轮换暂不支持。</div> : <label><span className="checkbox-row"><input type="checkbox" required/>我已与对方逐字核对全部安全码，并确认完全一致</span></label>}{error && <p className="form-error">{error}</p>}<div className="dialog-actions"><button type="button" className="secondary-button" onClick={() => {void navigator.clipboard?.writeText(active.code).then(()=>setNotice("安全码已复制"),()=>setNotice("复制失败，请手动选择"))}}><Clipboard size={15}/>复制安全码</button><button className="primary-button" disabled={busy || active.verified}>{busy ? "正在核验…" : active.verified ? "已核验" : "确认并允许加密通信"}</button></div></form>}
         {modal === "revoke" && removal && <form className="dialog-form" onSubmit={submit}><div className="inline-caution"><ShieldAlert size={18}/>撤销后，所有尚未完成的收件人都将无法再下载服务器上的密文。已经保存到收件人设备的副本无法远程删除。</div>{error && <p className="form-error">{error}</p>}<div className="dialog-actions"><button type="button" className="secondary-button" onClick={() => open(null)}>保留文件</button><button className="danger-button" disabled={busy}>{busy ? "撤销中…" : "立即撤销并删除中继副本"}</button></div></form>}
-        {modal === "device" && <div className="dialog-form device-details">
-          <div className="device-identity">
-            <span className="profile-avatar large-profile">
-              {appearance.value.avatar ? <img src={appearance.value.avatar} alt="我的头像"/> : first(snapshot.displayName ?? "设")}
-            </span>
-            <span>
-              <strong>{snapshot.displayName ?? "本机设备"}</strong>
-              <small>{configured ? "本机唯一身份 · 不做云同步" : "未连接中继"}</small>
-            </span>
-          </div>
-          <button className="appearance-entry" onClick={() => open("appearance")}>
-            <Palette size={20}/><span>个性化<small>头像、外观、主题色与聊天背景</small></span><ChevronRight size={18}/>
-          </button>
-          <div className="detail-row"><span>客户端版本</span><code>{version}</code></div>
-          <div className="detail-row"><span>中继地址</span><code>{snapshot.relayUrl ?? "尚未设置"}</code></div>
-          <div className="detail-row"><span>设备邮箱 ID</span><code>{snapshot.mailboxId ?? "尚未创建"}</code></div>
-          <div className="device-local-note">
-            <LockKeyhole size={16}/>
-            <span>记录和凭证仅存应用私有目录 SQLite，按要求不另行加密。请保护系统账户；卸载或丢失设备会导致密钥和聊天记录无法恢复。</span>
-          </div>
-          {error && <p className="form-error" role="alert">{error}</p>}
-          <div className="dialog-actions">
-            <button className="secondary-button" onClick={() => open(null)}>关闭</button>
-            <button className="primary-button" onClick={add}>
-              {configured || preview ? <><UserPlus size={15}/>添加联系人</> : <><Server size={15}/>连接服务器</>}
-            </button>
-          </div>
-        </div>}
         {modal === "image" && <div className="image-viewer"><img src={picture} alt="已完成身份认证的本地图片"/></div>}
       </section>
     </div>}

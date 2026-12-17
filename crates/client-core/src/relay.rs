@@ -11,6 +11,14 @@ use std::{
 use thiserror::Error;
 use url::Url;
 
+#[derive(Deserialize)]
+pub(crate) struct Member {
+    pub id: String,
+    pub name: String,
+    pub public_key: [u8; 32],
+    pub online: bool,
+}
+
 const MAX_RECIPIENTS: usize = 1_000;
 
 #[derive(Debug, Error)]
@@ -94,10 +102,37 @@ impl RelayClient {
     }
 
     pub async fn enroll(&self, enrollment_token: &str) -> Result<DeviceMailbox, RelayError> {
+        let mut request = self.request(Method::POST, "v1/mailboxes", None);
+        if !enrollment_token.is_empty() {
+            request = request.header("x-enrollment-token", enrollment_token);
+        }
+        let response = request.json(&serde_json::json!({})).send().await?;
+        Self::parse_success(response).await
+    }
+
+    pub(crate) async fn heartbeat(
+        &self,
+        mailbox: &DeviceMailbox,
+        name: &str,
+        key: [u8; 32],
+    ) -> Result<(), RelayError> {
         let response = self
-            .request(Method::POST, "v1/mailboxes", None)
-            .header("x-enrollment-token", enrollment_token)
-            .json(&serde_json::json!({}))
+            .request(Method::POST, "v1/presence", Some(&mailbox.read_token))
+            .json(&serde_json::json!({"name": name, "public_key": key}))
+            .send()
+            .await?;
+        Self::expect_success(response).await?;
+        Ok(())
+    }
+
+    pub(crate) async fn members(
+        &self,
+        mailbox: &DeviceMailbox,
+        after: &str,
+    ) -> Result<Vec<Member>, RelayError> {
+        let response = self
+            .request(Method::GET, "v1/members", Some(&mailbox.read_token))
+            .query(&[("after", after)])
             .send()
             .await?;
         Self::parse_success(response).await

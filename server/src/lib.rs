@@ -1,5 +1,6 @@
 mod files;
 mod mailboxes;
+mod members;
 
 use axum::{
     http::{header, HeaderMap, StatusCode},
@@ -45,7 +46,7 @@ const DEFAULT_POLL_LIMIT: i64 = 50;
 pub struct AppState {
     db: SqlitePool,
     files_dir: Arc<PathBuf>,
-    enrollment_token_hash: String,
+    enrollment_token_hash: Option<String>,
     max_storage_bytes: u64,
     file_locks: Arc<Mutex<HashMap<String, Weak<RwLock<()>>>>>,
     chunk_locks: Arc<Mutex<HashMap<String, Weak<Mutex<()>>>>>,
@@ -57,7 +58,7 @@ impl AppState {
         enrollment_token: String,
         max_storage_bytes: u64,
     ) -> anyhow::Result<Self> {
-        if enrollment_token.len() < 32 {
+        if !enrollment_token.is_empty() && enrollment_token.len() < 32 {
             return Err(anyhow::anyhow!(
                 "enrollment token must be at least 32 bytes"
             ));
@@ -81,6 +82,7 @@ impl AppState {
             .await?;
         for sql in [
             "CREATE TABLE IF NOT EXISTS mailboxes (id TEXT PRIMARY KEY, read_token_hash TEXT NOT NULL UNIQUE, write_token_hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY REFERENCES mailboxes(id) ON DELETE CASCADE, name TEXT NOT NULL, public_key BLOB NOT NULL, last_seen INTEGER NOT NULL)",
             "CREATE TABLE IF NOT EXISTS messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, mailbox_id TEXT NOT NULL REFERENCES mailboxes(id) ON DELETE CASCADE, ciphertext BLOB NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)",
             "CREATE INDEX IF NOT EXISTS messages_inbox_seq ON messages(mailbox_id, seq)",
             "CREATE INDEX IF NOT EXISTS messages_expiry ON messages(expires_at)",
@@ -92,7 +94,8 @@ impl AppState {
         let state = Self {
             db,
             files_dir: Arc::new(files_dir),
-            enrollment_token_hash: token_hash(&enrollment_token),
+            enrollment_token_hash: (!enrollment_token.is_empty())
+                .then(|| token_hash(&enrollment_token)),
             max_storage_bytes,
             file_locks: Arc::new(Mutex::new(HashMap::new())),
             chunk_locks: Arc::new(Mutex::new(HashMap::new())),
@@ -259,12 +262,14 @@ async fn create_mailbox(
     axum::extract::State(state): axum::extract::State<AppState>,
     headers: HeaderMap,
 ) -> Result<(StatusCode, Json<MailboxCreated>), ApiError> {
-    let supplied = headers
-        .get("x-enrollment-token")
-        .and_then(|v| v.to_str().ok())
-        .ok_or(ApiError::Unauthorized)?;
-    if !token_matches(supplied, &state.enrollment_token_hash) {
-        return Err(ApiError::Unauthorized);
+    if let Some(hash) = &state.enrollment_token_hash {
+        let supplied = headers
+            .get("x-enrollment-token")
+            .and_then(|v| v.to_str().ok())
+            .ok_or(ApiError::Unauthorized)?;
+        if !token_matches(supplied, hash) {
+            return Err(ApiError::Unauthorized);
+        }
     }
     let mailbox_id = Uuid::new_v4().to_string();
     let read_token = mint_token()?;
@@ -306,6 +311,11 @@ pub fn router(state: AppState) -> axum::Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/v1/mailboxes", post(create_mailbox))
+        .route(
+            "/v1/presence",
+            post(members::heartbeat).layer(axum::extract::DefaultBodyLimit::max(2048)),
+        )
+        .route("/v1/members", get(members::list))
         .route(
             "/v1/mailboxes/{mailbox_id}/messages",
             post(mailboxes::send_message).get(mailboxes::poll_messages),
@@ -351,11 +361,14 @@ pub fn configured_data_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("./data"))
 }
 pub fn configured_enrollment_token() -> anyhow::Result<String> {
-    let token = std::env::var("RELAY_ENROLLMENT_TOKEN")
-        .map_err(|_| anyhow::anyhow!("RELAY_ENROLLMENT_TOKEN is required"))?;
-    if token.len() < 32 {
+    let token = match std::env::var("RELAY_ENROLLMENT_TOKEN") {
+        Ok(value) => value,
+        Err(std::env::VarError::NotPresent) => String::new(),
+        Err(error) => return Err(error.into()),
+    };
+    if !token.is_empty() && token.len() < 32 {
         return Err(anyhow::anyhow!(
-            "RELAY_ENROLLMENT_TOKEN must be at least 32 bytes"
+            "RELAY_ENROLLMENT_TOKEN must be empty or at least 32 bytes"
         ));
     }
     Ok(token)

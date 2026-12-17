@@ -1,6 +1,6 @@
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use private_chat_core::{
-    client::{Client, Error, HistoryPage, Snapshot},
+    client::{Client, Error, ExportSummary, HistoryPage, ServerMember, Snapshot},
     RelayError,
 };
 use serde::Serialize;
@@ -16,6 +16,7 @@ use std::{
 use tauri::{AppHandle, Manager, Resource, ResourceId, State, Webview};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_fs::{FilePath, FsExt, OpenOptions};
+use tauri_plugin_opener::OpenerExt;
 
 type Runtime<'a> = State<'a, Arc<Client>>;
 type Reply<T> = Result<T, String>;
@@ -43,16 +44,38 @@ async fn get_snapshot(runtime: Runtime<'_>) -> Reply<Snapshot> {
     runtime.snapshot().map_err(explain)
 }
 #[tauri::command]
+async fn sync_members(runtime: Runtime<'_>, list: bool) -> Reply<Vec<ServerMember>> {
+    runtime
+        .sync_members(list)
+        .await
+        .map_err(|error| match error {
+            Error::Network(RelayError::HttpStatus(404 | 405)) => {
+                "当前服务器尚未支持成员列表，请升级中继".to_string()
+            }
+            other => explain(other),
+        })
+}
+
+#[tauri::command]
 async fn enroll_device(
     runtime: Runtime<'_>,
     relay_url: String,
     display_name: String,
-    enrollment_token: String,
+    enrollment_token: Option<String>,
 ) -> Reply<()> {
     runtime
-        .enroll(&relay_url, &display_name, &enrollment_token)
+        .enroll(
+            &relay_url,
+            &display_name,
+            enrollment_token.as_deref().unwrap_or_default(),
+        )
         .await
-        .map_err(explain)
+        .map_err(|err| match err {
+            Error::Network(RelayError::HttpStatus(401 | 403)) => {
+                "该服务器限制注册。请在下方展开限制注册选项，填写管理员提供的接入密钥。".to_string()
+            }
+            other => explain(other),
+        })
 }
 #[tauri::command]
 async fn make_invite(runtime: Runtime<'_>) -> Reply<String> {
@@ -264,6 +287,53 @@ fn prepare_attachment(
         .map_err(explain)
 }
 #[tauri::command]
+fn open_project(app: AppHandle) -> Reply<()> {
+    app.opener()
+        .open_url("https://github.com/XQS154921/PrivateChat", None::<&str>)
+        .map_err(|_| "无法打开浏览器，请复制项目地址".to_string())
+}
+
+#[tauri::command]
+async fn export_chats(
+    app: AppHandle,
+    runtime: Runtime<'_>,
+    include_files: bool,
+) -> Reply<Option<ExportSummary>> {
+    let client = runtime.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        if !client.has_messages().map_err(explain)? {
+            return Err("本机还没有可导出的聊天记录".to_string());
+        }
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let Some(target) = app
+            .dialog()
+            .file()
+            .set_file_name(format!("PrivateChat-{stamp}.zip"))
+            .add_filter("ZIP", &["zip"])
+            .blocking_save_file()
+        else {
+            return Ok(None);
+        };
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        let mut output = app
+            .fs()
+            .open(target, options)
+            .map_err(|_| "无法写入所选位置")?;
+        let summary = client
+            .export_chats(&mut output, include_files)
+            .map_err(explain)?;
+        output.sync_all().map_err(|_| "未能确认压缩包写入成功")?;
+        Ok(Some(summary))
+    })
+    .await
+    .map_err(|_| "导出中断")?
+}
+
+#[tauri::command]
 async fn export_file(app: AppHandle, runtime: Runtime<'_>, id: String) -> Reply<bool> {
     let saved = runtime.saved_file(&id).map_err(explain)?;
     tokio::task::spawn_blocking(move || {
@@ -324,6 +394,7 @@ async fn preview_image(runtime: Runtime<'_>, id: String) -> Reply<String> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let client = Client::open(app.path().app_local_data_dir()?)?;
@@ -333,6 +404,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
             enroll_device,
+            sync_members,
             make_invite,
             add_contact,
             accept_contact_request,
@@ -350,6 +422,8 @@ pub fn run() {
             pause,
             revoke,
             export_file,
+            export_chats,
+            open_project,
             preview_image
         ])
         .run(tauri::generate_context!())

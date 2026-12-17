@@ -1,4 +1,5 @@
 //! Shared native state. Only the explicitly public view models cross the WebView boundary.
+mod export;
 mod files;
 mod messages;
 use crate::{
@@ -6,6 +7,7 @@ use crate::{
     DeviceMailbox, RelayClient, RelayError,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine as _};
+pub use export::ExportSummary;
 pub use files::{FileView, SavedFile};
 pub use messages::{HistoryPage, Message};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -87,6 +89,14 @@ struct Card {
     origin: String,
     name: String,
     address: Address,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerMember {
+    pub mailbox_id: String,
+    pub display_name: String,
+    pub online: bool,
+    pub invite: String,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -196,7 +206,7 @@ impl Client {
             return Err(Error::Input("本机已有独立身份"));
         }
         let name = name(display)?.to_owned();
-        if token.trim().len() < 32 {
+        if !token.trim().is_empty() && token.trim().len() < 32 {
             return Err(Error::Input("请填写中继的设备接入密钥，至少 32 字节"));
         }
         let relay = RelayClient::new(url.trim())?;
@@ -216,6 +226,54 @@ impl Client {
             [serde_json::to_vec(&session.account)?],
         )?;
         self.session.set(session).map_err(|_| Error::Interrupted)
+    }
+    pub async fn sync_members(&self, list: bool) -> Result<Vec<ServerMember>> {
+        let me = self.session()?;
+        let account = &me.account;
+        me.relay
+            .heartbeat(&account.mailbox, &account.name, me.address.public_key)
+            .await?;
+        let mut members = Vec::new();
+        if !list {
+            return Ok(members);
+        }
+        let mut after = String::new();
+        loop {
+            let page = me.relay.members(&account.mailbox, &after).await?;
+            if page.is_empty() {
+                break;
+            }
+            let last = page.len() < 100;
+            for member in page {
+                let id =
+                    Uuid::parse_str(&member.id).map_err(|_| Error::Input("无效的服务器成员"))?;
+                if member.id <= after || member.id != id.to_string() || member.public_key == [0; 32]
+                {
+                    return Err(Error::Input("服务器成员数据异常"));
+                }
+                after = member.id.clone();
+                let display_name = name(&member.name)?.to_string();
+                let card = Card {
+                    version: 2,
+                    origin: account.origin.clone(),
+                    name: display_name.clone(),
+                    address: Address {
+                        id,
+                        public_key: member.public_key,
+                    },
+                };
+                members.push(ServerMember {
+                    mailbox_id: member.id,
+                    display_name,
+                    online: member.online,
+                    invite: format!("PC2-{}", B64.encode(serde_json::to_vec(&card)?)),
+                });
+            }
+            if last {
+                break;
+            }
+        }
+        Ok(members)
     }
     pub fn invite(&self) -> Result<String> {
         let me = self.session()?;

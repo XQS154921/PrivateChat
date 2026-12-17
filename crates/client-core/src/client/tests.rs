@@ -435,3 +435,95 @@ async fn offline_outbox_and_unstarted_file_expire_after_seven_days() {
     );
     assert!(pending(&b).await.is_empty());
 }
+
+#[tokio::test]
+async fn open_relay_discovers_members_without_trusting_their_keys() {
+    let dir = TempDir::new().unwrap();
+    let state = AppState::new(dir.path(), String::new(), DEFAULT_STORAGE_QUOTA_BYTES)
+        .await
+        .unwrap();
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", socket.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(socket, router(state)).await.unwrap() });
+    let a = Client::open(dir.path().join("a")).unwrap();
+    let b = Client::open(dir.path().join("b")).unwrap();
+    a.enroll(&url, "甲", "").await.unwrap();
+    b.enroll(&url, "乙", "").await.unwrap();
+    a.sync_members(false).await.unwrap();
+    let rows = b.sync_members(true).await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row.online));
+    let row = rows.iter().find(|row| row.display_name == "甲").unwrap();
+    assert_eq!(row.invite, a.invite().unwrap());
+    let id = b.add_contact(&row.invite, "").unwrap();
+    assert!(!b.snapshot().unwrap().contacts[0].verified);
+    assert!(b.queue_text(&id, "hello").is_err());
+}
+
+#[test]
+fn archive_is_readable_complete_and_does_not_include_private_tables() {
+    use std::io::{Cursor, Read};
+    let dir = TempDir::new().unwrap();
+    let client = Client::open(dir.path()).unwrap();
+    assert!(!client.has_messages().unwrap());
+    let id = Uuid::new_v4().to_string();
+    {
+        let db = client.db().unwrap();
+        db.execute_batch("INSERT INTO contacts(peer,label,public) VALUES('a','<甲>',X'00'),('b','乙',X'00');
+            INSERT INTO account(id,data) VALUES(1,'secret-value');
+            INSERT INTO messages(peer,mid,mine,body,at,state,expires) VALUES('b','x',1,'<script>alert(1)</script>',1,'sent',1);").unwrap();
+        for i in 1..=65 {
+            db.execute("INSERT INTO messages(peer,mid,mine,body,at,state,expires,unread) VALUES('a',?,0,?,0,'received',1,1)",
+                params![i.to_string(),format!("消息{i}")]).unwrap();
+        }
+        db.execute(
+            "INSERT INTO files(id,outgoing,descriptor,state) VALUES(?,0,?,'received')",
+            params![id, br#"{"size":4,"key":"secret-value"}"#.to_vec()],
+        )
+        .unwrap();
+        db.execute("INSERT INTO messages(peer,mid,mine,body,at,state,expires,file) VALUES('a','file',0,'../奇怪.txt',0,'received',1,?)",[&id]).unwrap();
+    }
+    let path = client.dir.join(format!("{id}.received"));
+    fs::write(&path, b"test").unwrap();
+    for (include, present) in [(true, true), (false, true), (true, false)] {
+        if !present {
+            fs::remove_file(&path).unwrap();
+        }
+        let mut output = Vec::new();
+        let summary = client.export_chats(&mut output, include).unwrap();
+        let json = serde_json::to_value(summary).unwrap();
+        assert_eq!(json["chats"], 2);
+        assert_eq!(json["messages"], 67);
+        let copied = include && present;
+        assert_eq!(json["files"], usize::from(copied));
+        assert_eq!(json["skipped"], usize::from(!copied));
+        let mut archive = zip::ZipArchive::new(Cursor::new(output)).unwrap();
+        assert_eq!(archive.len(), 3 + usize::from(copied));
+        let mut html = String::new();
+        for i in 0..archive.len() {
+            let mut file = archive.by_index(i).unwrap();
+            assert!(file.enclosed_name().is_some());
+            if file.name().ends_with(".html") {
+                file.read_to_string(&mut html).unwrap();
+            } else {
+                assert_eq!(file.name(), "files/67.txt");
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes).unwrap();
+                assert_eq!(bytes, b"test");
+            }
+        }
+        assert!(html.contains("&lt;甲&gt;") && html.contains("&lt;script&gt;"));
+        assert!(!html.contains("secret-value") && !html.contains("<script>"));
+        assert!(html.contains("消息1</p>") && html.contains("消息65</p>"));
+        assert_eq!(html.contains("../files/67.txt"), copied);
+    }
+    assert_eq!(
+        client
+            .db()
+            .unwrap()
+            .query_row("SELECT sum(unread) FROM messages", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        65
+    );
+}

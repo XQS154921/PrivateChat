@@ -122,7 +122,7 @@ impl Client {
             recipients,
         })
     }
-    fn path(&self, id: &str, ext: &str) -> PathBuf {
+    pub(super) fn path(&self, id: &str, ext: &str) -> PathBuf {
         self.dir.join(format!("{id}.{ext}"))
     }
     /// Only accept open native file handles. Never resolve a WebView- or peer-supplied path.

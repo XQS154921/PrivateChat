@@ -20,7 +20,7 @@ Group conversations or group membership/key updates; Double Ratchet/MLS or forwa
 ## Product constraints
 
 - Each installation is an independent device identity; no phone/email signup and no history synchronization.
-- Messages and file metadata/content are encrypted by the client. The relay only stores opaque envelopes and encrypted file chunks, but observes IDs, recipient selection, timing, sizes and network metadata.
+- Messages and file metadata/content are encrypted by the client. The relay stores member names, public keys, device IDs and last heartbeat alongside opaque envelopes and encrypted file chunks. It observes IDs, recipient selection, timing, sizes and network metadata.
 - Message queues and file sessions expire seven days after relay acceptance/creation. A message is acknowledged after durable local handling. Each file recipient acknowledges after authenticated local storage; the shared object is deleted when all selected recipients complete or the sender revokes it.
 - Files use 8 MiB chunks, resume from durable chunk boundaries, and are limited to 10 GiB each. Group-size choices 5/10/50/100/500/1000 are a future group-chat requirement; they are not a functioning group feature.
 - A user's London VPS is the configured deployment target, not contacted or changed by this implementation. Mainland China VPN-free reachability and latency must be tested on real carriers.
@@ -35,7 +35,7 @@ The relay uses SQLite for mailbox metadata/ciphertext queues and disk for encryp
 
 ## Device identity and verification
 
-1. Enrollment returns a random mailbox UUID and distinct random 256-bit read/write bearer tokens. The client generates an X25519 identity key locally. The enrollment token is used transiently and is not persisted.
+1. Enrollment returns a random mailbox UUID and distinct random 256-bit read/write bearer tokens. The client generates an X25519 identity key locally. An optional enrollment token is used transiently and is not persisted.
 2. A PC2 card is URL-safe Base64 JSON with versioned relay origin, public mailbox UUID, device public key and display name. It contains no bearer credentials or secret key. A relay-origin mismatch and a public-key change for an existing mailbox are rejected.
 3. Both users compare the same 128-bit-derived, eight-group safety code through another trusted channel. Only an explicit local confirmation pins the key and unlocks sending. This manual check is essential; a copied card by itself is not trust verification.
 4. HPKE auth-mode uses X25519/HKDF-SHA256/ChaCha20-Poly1305. Associated context binds protocol version, both device IDs and keys, and relay origin. Sender identity is authenticated against the pinned contact key.

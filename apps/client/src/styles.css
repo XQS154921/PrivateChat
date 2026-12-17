@@ -405,19 +405,6 @@ button { touch-action: manipulation; }
 .generated-code > span { color: var(--muted); font-size: .78rem; font-weight: 650; }
 .generated-code code { max-height: 72px; overflow: auto; padding: 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--canvas); color: var(--ink); font-family: "Cascadia Code", Consolas, monospace; font-size: 9px; line-height: 1.55; overflow-wrap: anywhere; }
 .generated-code .secondary-button { align-self: flex-end; min-height: 35px; font-size: .78rem; }
-.device-details { display: flex; flex-direction: column; gap: 12px; }
-.device-identity { display: flex; align-items: center; gap: 10px; margin-bottom: 3px; }
-.large-profile { width: 43px; height: 43px; flex-basis: 43px; font-size: 16px; }
-.device-identity > span:last-child { display: flex; flex-direction: column; gap: 4px; }
-.device-identity strong { color: var(--ink); font-size: 11.5px; }
-.device-identity small { color: var(--muted); font-size: .78rem; }
-.detail-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 10px 11px; border: 1px solid var(--line); border-radius: 9px; background: var(--canvas); }
-.detail-row > span { flex: 0 0 74px; color: var(--muted); font-size: .78rem; }
-.detail-row code { color: var(--muted); font-family: "Cascadia Code", Consolas, monospace; font-size: .75rem; overflow-wrap: anywhere; text-align: right; }
-.device-local-note { display: flex; align-items: flex-start; gap: 8px; padding: 11px; border-radius: 9px; background: var(--accent-soft); color: var(--muted); }
-.device-local-note svg { flex: 0 0 16px; color: var(--accent); }
-.device-local-note span { font-size: .75rem; line-height: 1.65; }
-.device-details .dialog-actions { justify-content: flex-end; }
 
 .attachment { max-width: 100%; display:flex; width:min(100%,370px); min-width:min(210px, 100%); flex-direction:column; gap:9px; padding:11px; border:1px solid var(--line); border-radius:11px; background:var(--surface); }
 .file-info { display:flex; align-items:center; gap:10px; min-width:0; }

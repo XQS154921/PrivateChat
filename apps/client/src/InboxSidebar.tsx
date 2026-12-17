@@ -1,10 +1,14 @@
 import { ContactRound, MessageSquareMore, Plus, Puzzle, Search, Server, Settings2, UserPlus, UsersRound, X } from "lucide-react";
+import { Members, type ServerMember, type useMembers } from "./Members";
 import { avatarTone, initial } from "./avatar";
 import { clock, day, preview, type Snapshot } from "./api";
 
 export type InboxView = "messages" | "contacts";
 
 type Props = {
+  directory: ReturnType<typeof useMembers>;
+  busy: boolean;
+  onAddMember: (member: ServerMember) => void;
   snapshot: Snapshot;
   peer: string;
   view: InboxView;
@@ -22,7 +26,7 @@ type Props = {
 };
 
 export function InboxSidebar({
-  snapshot, peer, view, query, offline, onSelectView, onSearch, onOpenChat, avatar, onDevice, onServer, onPlugins, onAdd, onRequest,
+  directory, busy, onAddMember, snapshot, peer, view, query, offline, onSelectView, onSearch, onOpenChat, avatar, onDevice, onServer, onPlugins, onAdd, onRequest,
 }: Props) {
   const isContacts = view === "contacts";
   const title = isContacts ? "联系人" : "消息";
@@ -49,10 +53,10 @@ export function InboxSidebar({
         <Puzzle size={22} aria-hidden="true"/><span>插件</span>
       </button>
       <button type="button" className="rail-button rail-device" aria-label="设备设置"
-        title="设备设置" onClick={onDevice}>
+        title="设置" onClick={onDevice}>
         {avatar || snapshot.displayName ? <span className="rail-initial" aria-hidden="true">{avatar ? <img src={avatar} alt=""/> : initial(deviceLabel)}</span> :
           <Settings2 size={22} aria-hidden="true"/>}
-        <span>设备</span>
+        <span>设置</span>
       </button>
     </nav>
 
@@ -88,7 +92,10 @@ export function InboxSidebar({
             </div>
           </div>)}
         </section>}
-        {!contacts.length && <div className="sidebar-empty">
+        {isContacts && configured && !preview && <Members directory={directory} snapshot={snapshot} query={search}
+          onOpen={onOpenChat} onAdd={onAddMember} busy={busy}/>}
+        {isContacts && configured && !preview && !!contacts.length && <h2 className="contact-group-title">我的联系人</h2>}
+        {!contacts.length && !(isContacts && directory.members.length) && <div className="sidebar-empty">
           <span className="empty-orbit"><UsersRound size={22} aria-hidden="true"/></span>
           <strong>{search ? "没有匹配的联系人" : configured ? "还没有联系人" : "创建本机身份"}</strong>
           {!search && <button className="text-button" onClick={onAdd}>{configured ? "添加联系人" : "连接自建服务器"}</button>}

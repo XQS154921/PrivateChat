@@ -503,3 +503,76 @@ async fn upload_requires_exact_chunk_size_and_rejects_duplicate_changes() {
         StatusCode::CONFLICT
     );
 }
+
+#[tokio::test]
+async fn member_visibility_requires_device_read_permission_and_expires() {
+    let temp = TempDir::new().unwrap();
+    let state = AppState::new(temp.path(), String::new(), 12 * 1024 * 1024 * 1024)
+        .await
+        .unwrap();
+    let app = router(state);
+    let (status, device, _) =
+        call(&app, Method::POST, "/v1/mailboxes", None, json!({}), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let read = device["read_token"].as_str();
+    let profile = json!({"name":"甲","public_key":vec![1;32]});
+    for token in [None, device["write_token"].as_str()] {
+        assert_eq!(
+            call(
+                &app,
+                Method::POST,
+                "/v1/presence",
+                token,
+                profile.clone(),
+                None
+            )
+            .await
+            .0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            call(&app, Method::GET, "/v1/members", token, json!({}), None)
+                .await
+                .0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    assert_eq!(
+        call(&app, Method::POST, "/v1/presence", read, profile, None)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let bad = json!({"name":"甲","public_key":vec![2;32]});
+    assert_eq!(
+        call(&app, Method::POST, "/v1/presence", read, bad, None)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    let db = sqlx::SqlitePool::connect(&format!(
+        "sqlite://{}",
+        temp.path().join("relay.sqlite").display()
+    ))
+    .await
+    .unwrap();
+    sqlx::query("UPDATE members SET last_seen=0")
+        .execute(&db)
+        .await
+        .unwrap();
+    let (_, list, _) = call(&app, Method::GET, "/v1/members", read, json!({}), None).await;
+    assert_eq!(
+        list,
+        json!([{"name":"甲","public_key":vec![1;32],"id":device["mailbox_id"],"online":false}])
+    );
+    let next = format!(
+        "/v1/members?after={}",
+        device["mailbox_id"].as_str().unwrap()
+    );
+    assert_eq!(
+        call(&app, Method::GET, &next, read, json!({}), None)
+            .await
+            .1,
+        json!([])
+    );
+}

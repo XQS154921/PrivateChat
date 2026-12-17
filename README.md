@@ -2,13 +2,19 @@
 
 A self-hosted Rust relay and shared Rust client core for a Tauri 2 Windows/Android messenger. The client includes encrypted one-to-one messaging, incoming contact requests, local SQLite state, and targeted resumable encrypted file delivery. It is an early release, not independently audited or suitable for high-risk communications.
 
+## 插件开发
+
+[中文插件格式与导入指南](docs/plugins.md) · [下载可导入的 JSON 示例](examples/daily-note.json)
+
+在「插件 → 导入插件」里选择 JSON 文件，或直接粘贴内容。支持快捷回复、时间戳和选中文字处理。
+
 ## Product constraints
 
 - A device is its own identity; no phone/email registration and no history synchronization.
 - Windows and Android clients share the same Rust client core.
 - One-to-one text and targeted file/image delivery are implemented. Group chat/administration and group key management remain planned, not implemented.
 - Adding one PC2 address card sends an encrypted contact request; the recipient can accept or ignore it. Acceptance creates an unverified contact; both people must still compare the safety code out of band before messages/files are enabled.
-- Relay stores opaque encrypted message envelopes and file bytes only; it does not have decryption keys.
+- Messages and files remain encrypted. The relay records member display names, public device IDs, public keys and recent activity. Registered devices can list members and see approximate online status.
 - Undelivered messages and file sessions expire seven days after creation. A message is deleted after its recipient acknowledges durable local receipt.
 - Files go to explicitly selected device mailboxes. Each selected recipient can download only until that device acknowledges completion. The object is removed after all selected devices complete, or sooner if the sender deletes it.
 - Files are chunked at 8 MiB, resumable by querying uploaded chunk status, with a hard 10 GiB object limit.
@@ -27,14 +33,11 @@ A self-hosted Rust relay and shared Rust client core for a Tauri 2 Windows/Andro
 
 Install stable Rust, then from this directory in PowerShell:
 
-    $bytes = New-Object byte[] 32
-    [System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
-    $env:RELAY_ENROLLMENT_TOKEN = [Convert]::ToHexString($bytes)
     $env:RELAY_BIND = "127.0.0.1:8080"
     $env:RELAY_DATA_DIR = "./data"
     cargo run -p private-chat-relay
 
-On Linux, generate a secret with openssl rand -hex 32. Enrollment tokens must be at least 32 bytes. Do not use a non-cryptographic random generator for deployment secrets. The listener defaults to loopback; keep it behind HTTPS in production.
+Registration is open by default. Anyone able to register can view the member directory and use relay storage. Set `RELAY_ENROLLMENT_TOKEN` to a random secret of at least 32 bytes to restrict registration. Existing configured secrets still apply. Use HTTPS in production. [Deployment and upgrades](deploy/README.md).
 
 Run checks:
 
@@ -54,7 +57,7 @@ Download the `.exe` (NSIS) installer or `.msi` (MSI) from the [latest GitHub rel
 
 ## Relay API overview
 
-- POST /v1/mailboxes — enroll with X-Enrollment-Token; returns mailbox ID plus separate read/write bearer tokens once.
+- POST /v1/mailboxes — enroll with X-Enrollment-Token only on restricted servers; returns mailbox ID plus separate read/write bearer tokens once.
 - POST /v1/mailboxes/{id}/messages — send an opaque base64url envelope up to 256 KiB (write token); each mailbox queue is capped at 1,000 messages / 64 MiB.
 - GET /v1/mailboxes/{id}/messages?after={sequence} — poll mailbox (read token).
 - POST /v1/messages/{id}/ack — delete after durable receipt (read token).
@@ -66,6 +69,11 @@ Download the `.exe` (NSIS) installer or `.msi` (MSI) from the [latest GitHub rel
 - GET /healthz — liveness check.
 
 See the protocol document for payloads and authorization. WebSockets/push notifications are not implemented; this phase uses HTTPS polling.
+
+## Client features on main
+
+- Open Contacts to browse the server directory. Devices appear after their first successful heartbeat. Verify safety codes independently before messaging.
+- Settings includes appearance, plugins, device details and the project link. Export saves an **unencrypted ZIP**. Extract it and open `index.html` locally. The archive includes all local conversations and optionally completed incoming files. It omits credentials and cannot restore an identity.
 
 ## Security and deployment status
 

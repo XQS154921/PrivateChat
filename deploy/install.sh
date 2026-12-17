@@ -67,13 +67,10 @@ else
 fi
 
 if [[ ! -f "$CONFIG_DIR/relay.env" ]]; then
-  token="$(openssl rand -hex 32)"
-  umask 027
-  printf 'RELAY_ENROLLMENT_TOKEN=%s\nRELAY_BIND=127.0.0.1:8080\nRELAY_DATA_DIR=%s\nRELAY_MAX_STORAGE_GIB=12\n' \
-    "$token" "$DATA_DIR" > "$CONFIG_DIR/relay.env"
+  printf 'RELAY_BIND=127.0.0.1:8080\nRELAY_DATA_DIR=%s\nRELAY_MAX_STORAGE_GIB=12\n' \
+    "$DATA_DIR" > "$CONFIG_DIR/relay.env"
   chown root:"$SERVICE_USER" "$CONFIG_DIR/relay.env"
   chmod 0640 "$CONFIG_DIR/relay.env"
-  unset token
 fi
 
 cat > /etc/systemd/system/private-chat-relay.service <<'EOF'
@@ -177,6 +174,5 @@ fi
 log "Deployment complete"
 printf 'Relay URL: https://%s\n' "$RELAY_IP"
 printf 'Health check: https://%s/healthz\n' "$RELAY_IP"
-printf 'Enrollment key is stored locally in %s/relay.env (do not post it publicly).\n' "$CONFIG_DIR"
-printf 'To display it on this server when you are ready to register: grep ^RELAY_ENROLLMENT_TOKEN= %s/relay.env\n' "$CONFIG_DIR"
 printf 'Keep Caddy running so its short-lived IP certificate can renew automatically.\n'
+printf 'Registration is open unless RELAY_ENROLLMENT_TOKEN is set in %s/relay.env.\n' "$CONFIG_DIR"

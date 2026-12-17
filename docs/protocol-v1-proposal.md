@@ -4,11 +4,11 @@ All examples assume HTTPS in production. The server itself is plain HTTP and def
 
 ## Authentication
 
-Every process startup requires RELAY_ENROLLMENT_TOKEN (at least 32 bytes).
+Unset or empty RELAY_ENROLLMENT_TOKEN allows open registration. A configured value must be at least 32 bytes.
 
 POST /v1/mailboxes
 
-Header: X-Enrollment-Token: <operator-secret>
+Restricted registration only: X-Enrollment-Token: <operator-secret>
 
 Response 201 (shown once):
 
@@ -84,3 +84,10 @@ DELETE /v1/files/{file_id} (sender write token)
 ## Operational notes
 
 GET /healthz returns plain text ok. The process caps active file reservation at 12 GiB by default (configurable 10–1,024 GiB), pending message ciphertext at 64 MiB / 1,000 messages per mailbox, and concurrent requests at eight. These are coarse limits, not abuse-rate controls. Unknown or unauthorized file IDs deliberately return 404 in recipient paths to avoid confirming the existence of other people's files. The current version does not include rate limits or configurable disk quotas; keep the relay private/testing-only until safeguards are added.
+
+## Member directory
+
+Both endpoints require a mailbox read bearer token. A write token does not grant directory access.
+
+- `POST /v1/presence` accepts a JSON object with `name` (1–48 visible characters) and `public_key` (32 bytes as a JSON array). The authenticated mailbox determines the ID. The first key is pinned. A different key returns 409. Success returns 204.
+- `GET /v1/members?after=<id>` returns up to 100 entries sorted by ID, strictly after the optional cursor. Each entry has `id`, `name`, `public_key` and `online`. No bearer credentials or exact timestamps are returned. Clients refresh every 30 seconds while visible. A heartbeat within 90 seconds counts as online. Profiles remain listed while offline.

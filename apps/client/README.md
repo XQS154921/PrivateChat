@@ -4,7 +4,10 @@ A shared Tauri 2 + React + TypeScript interface backed by the same Rust client c
 
 ## Implemented in this phase
 
-- Device-specific enrollment via an HTTPS relay. No phone/email account or device-history sync. The enrollment token is used only during enrollment; mailbox bearer tokens and device key are stored on the device.
+- [Plugin format and example](../../docs/plugins.md). Settings provides local appearance, a project link and an unencrypted HTML archive export. Extract the ZIP before opening index.html.
+- Visible clients share their device name, ID, public key and approximate online state with registered server members. Contacts still require manual verification.
+
+- Device-specific enrollment via an HTTPS relay. No phone/email account or device-history sync. A registration token is optional and used only on restricted relays; mailbox bearer tokens and device key are stored on the device.
 - `PC2-...` (version 2) share cards contain a relay URL, public mailbox/device ID, public X25519 key and display name. They do not contain private keys or mailbox tokens. Both users independently compare the displayed 8-group safety code over a separate trusted channel before messaging is enabled.
 - Adding a card queues an encrypted request for the recipient. The recipient may accept or ignore it. Accepting adds an unverified contact only; both parties must still compare the safety code before communication. Contact requests are locally stored and the sender retries delivery while the app is open. The public relay currently lacks per-mailbox request rate limiting.
 - One-to-one text messages are encoded into an authenticated HPKE envelope (X25519 + HKDF-SHA256 + ChaCha20-Poly1305) before the HTTPS relay sees them. The sender's pinned identity key is authenticated. An encrypted-content identifier is used for replay de-duplication. The recipient first commits a message to SQLite and then acknowledges/removes the relay copy. Failed outbound text is kept in a bounded local queue and retried on later polling; unaccepted content expires after seven days.
