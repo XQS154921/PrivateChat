@@ -4,17 +4,22 @@ import { call, friendly, preview, type Snapshot } from "./api";
 import { UpdatePanel } from "./UpdatePanel";
 import { initial } from "./avatar";
 import { ExportChat, type useChatExport } from "./ChatTools";
+import { remarkFor, type ContactRemarks } from "./contactRemarks";
 import { version } from "../package.json";
 
 const project = "https://github.com/XQS154921/PrivateChat";
 function NotificationSettings() {
   const [status, setStatus] = useState("正在检查权限…");
+  const [background, setBackground] = useState<boolean | null>(null);
   useEffect(() => {
     let live = true;
+    void call<boolean>("background_messages").then(value => {
+      if (live) setBackground(value);
+    }).catch(() => {});
     function check() {
       if (document.hidden) return;
       void call<boolean>("message_notifications", { openSettings: false })
-        .then(enabled => { if (live) setStatus(enabled ? "已开启 · 点击调整声音和横幅" : "已关闭 · 点击允许通知"); })
+        .then(enabled => { if (live) setStatus(enabled ? "已开启 · 点击调整声音和横幅" : "点击允许通知并开启横幅或悬浮提醒"); })
         .catch(() => { if (live) setStatus("查看系统通知权限"); });
     }
     check();
@@ -26,14 +31,21 @@ function NotificationSettings() {
       document.removeEventListener("visibilitychange", check);
     };
   }, []);
-  return <button className="settings-row" onClick={() => {
+  return <><button className="settings-row" onClick={() => {
     void call("message_notifications", { openSettings: true }).catch(e => setStatus(friendly(e)));
-  }}><Bell size={20}/><span>消息通知<small>{status}</small></span><ChevronRight size={18}/></button>;
+  }}><Bell size={20}/><span>消息通知<small>{status}</small></span><ChevronRight size={18}/></button>
+    {background !== null && <button className="settings-row" role="switch" aria-checked={background}
+      onClick={() => void call<boolean>("background_messages", { enabled: !background })
+        .then(setBackground).catch(e => setStatus(friendly(e)))}>
+      <Server size={20}/><span>后台收信<small>退到后台时保持收信，会增加耗电。文件传输独立运行。</small></span>
+      <strong>{background ? "已开启" : "已关闭"}</strong>
+    </button>}</>;
 }
 
-export function Settings({ snapshot, avatar, history, back, customize, plugins, connect, edit, offline, refresh, refreshing, admin, ai, aiEnabled }: {
+export function Settings({ snapshot, remarks, avatar, history, back, customize, plugins, connect, edit, offline, refresh, refreshing, admin, ai, aiEnabled }: {
   admin: () => void; ai: () => void; aiEnabled: boolean;
   snapshot: Snapshot;
+  remarks: ContactRemarks;
   avatar: string;
   history: ReturnType<typeof useChatExport>;
   back: () => void;
@@ -89,9 +101,12 @@ export function Settings({ snapshot, avatar, history, back, customize, plugins, 
       <select aria-label="选择要导出的会话" value={selected} onChange={e => setSelected(e.target.value)}
         disabled={!snapshot.contacts.length || history.running}>
         <option value="">{snapshot.contacts.length ? "请选择一个会话" : "暂无会话"}</option>
-        {snapshot.contacts.map(c => <option value={c.mailboxId} key={c.mailboxId}>{c.displayName} · {c.mailboxId.slice(0,8)}</option>)}
+        {snapshot.contacts.map(c => {
+          const alias = remarkFor(remarks, c.mailboxId);
+          return <option value={c.mailboxId} key={c.mailboxId}>{alias ? `${alias}（原名：${c.displayName}）` : c.displayName} · {c.mailboxId.slice(0,8)}</option>;
+        })}
       </select>
-      {contact && <ExportChat contact={contact} history={history}/>}
+      {contact && <ExportChat contact={contact} history={history} remark={remarkFor(remarks, contact.mailboxId)}/>}
     </section>
     <h2>设备与项目</h2>
     <section className="settings-group">

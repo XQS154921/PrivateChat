@@ -17,11 +17,23 @@ class MainActivity : TauriActivity() {
   }
 
   @Keep
+  fun fileWork(active: Boolean) = TransferService.update(this, active)
+
+  @Keep
+  fun incoming() = InboxAlerts.incoming(this)
+
+  @Keep
+  fun backgroundMessages(mode: Int): Boolean {
+    if (mode >= 0) InboxAlerts.background(this, mode == 1)
+    return InboxAlerts.backgroundEnabled(this)
+  }
+
+  @Keep
   fun messageNotifications(openSettings: Boolean): Boolean {
     val manager = getSystemService(NotificationManager::class.java)
     val enabled = manager.areNotificationsEnabled()
     val blocked = Build.VERSION.SDK_INT >= 26 &&
-      manager.getNotificationChannel(InboxAlerts.CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE
+      (manager.getNotificationChannel(InboxAlerts.CHANNEL)?.importance ?: 0) < NotificationManager.IMPORTANCE_HIGH
     if (openSettings) {
       val intent = when {
         Build.VERSION.SDK_INT < 26 -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))

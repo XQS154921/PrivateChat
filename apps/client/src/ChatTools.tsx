@@ -25,11 +25,12 @@ export function useChatExport() {
   return { includeFiles, setFiles, save, running, report };
 }
 
-export function ExportChat({ contact, history }: { contact: Contact; history: ReturnType<typeof useChatExport> }) {
+export function ExportChat({ contact, history, remark = "" }: { contact: Contact; history: ReturnType<typeof useChatExport>; remark?: string }) {
+  const name = remark || contact.displayName;
   return <div className="settings-export">
     <label><input type="checkbox" checked={history.includeFiles} disabled={history.running}
       onChange={e => history.setFiles(e.target.checked)}/>包含本机已完整接收的附件</label>
-    <p>仅导出与「{contact.displayName}」的聊天记录。ZIP 文件未加密，未接收或已清理的附件仅保留文件名。</p>
+    <p>仅导出与「{name}」的聊天记录。ZIP 文件未加密，未接收或已清理的附件仅保留文件名。</p>
     <button className="primary-button" disabled={history.running} onClick={() => history.save(contact.mailboxId)}>
       <Archive size={17}/>{history.running ? "正在导出…" : "导出当前会话"}
     </button>
@@ -38,8 +39,9 @@ export function ExportChat({ contact, history }: { contact: Contact; history: Re
   </div>;
 }
 
-export function ChatTools({ contact, history, demo, working, act, revision }: {
+export function ChatTools({ contact, remark, history, demo, working, act, revision }: {
   contact: Contact;
+  remark: string;
   history: ReturnType<typeof useChatExport>;
   demo: Message[];
   working: string[];
@@ -54,6 +56,7 @@ export function ChatTools({ contact, history, demo, working, act, revision }: {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const peer = contact.mailboxId;
+  const displayName = remark || contact.displayName;
   const filesOnly = tab === "files";
   function reset() {
     setQuery("");
@@ -89,7 +92,7 @@ export function ChatTools({ contact, history, demo, working, act, revision }: {
       <button aria-pressed={filesOnly} onClick={() => { if (!filesOnly) { reset(); setTab("files"); } }}><Files size={15}/>聊天文件</button>
       <button aria-pressed={tab === "export"} onClick={() => setTab("export")}><Archive size={15}/>导出</button>
     </div>
-    {tab === "export" ? <ExportChat history={history} contact={contact}/> : <>
+    {tab === "export" ? <ExportChat history={history} contact={contact} remark={remark}/> : <>
       <input className="history-search" type="search" aria-label={filesOnly ? "搜索文件名" : "搜索聊天记录"}
         placeholder={filesOnly ? "搜索文件名或图片名" : "输入关键词查找历史消息"} maxLength={240}
         value={query} onChange={e => { reset(); setQuery(e.target.value); }}/>
@@ -97,7 +100,7 @@ export function ChatTools({ contact, history, demo, working, act, revision }: {
         {error && <p role="alert">{error}</p>}
         {!loading && !error && !items.length && <p>{query ? "没有匹配结果" : filesOnly ? "这个会话还没有文件" : "暂无聊天记录"}</p>}
         {items.map(m => <article key={m.seq}>
-          <small>{m.mine ? "我" : contact.displayName} · {new Date(m.at * 1000).toLocaleString("zh-CN")}</small>
+          <small>{m.mine ? "我" : displayName} · {new Date(m.at * 1000).toLocaleString("zh-CN")}</small>
           {m.file ? <AttachmentCard message={m} working={working.includes(m.file.id)} act={act}/> : <p>{m.body}</p>}
         </article>)}
         {loading && <p role="status">正在查找…</p>}

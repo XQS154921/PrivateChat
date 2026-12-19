@@ -3,6 +3,7 @@ import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "reac
 import { FileLock2, Image, Plus, Send, X } from "lucide-react";
 import { avatarTone, initial } from "./avatar";
 import { call, friendly, type Contact } from "./api";
+import { remarkFor, type ContactRemarks } from "./contactRemarks";
 
 export type AttachmentMode = "image" | "file";
 
@@ -13,11 +14,12 @@ type Props = {
   mode: AttachmentMode;
   peer: string;
   contacts: Contact[];
+  remarks: ContactRemarks;
   onClose: () => void;
   onEnqueued: (id: string) => void;
 };
 
-export function AttachmentDialog({ ref, mode, peer, contacts, onClose, onEnqueued }: Props) {
+export function AttachmentDialog({ ref, mode, peer, contacts, remarks, onClose, onEnqueued }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const operation = useRef(false);
   const [phase, setPhase] = useState<"choosing" | "staging" | null>(null);
@@ -144,14 +146,18 @@ export function AttachmentDialog({ ref, mode, peer, contacts, onClose, onEnqueue
       <fieldset className="attachment-recipients" disabled={!!phase}>
         <legend>收件人</legend>
         <div className="recipient-list">
-          {verified.map(contact => <label className="recipient-row" key={contact.mailboxId}>
-            <input type="checkbox" checked={targets.includes(contact.mailboxId)} onChange={event => {
-              const checked = event.currentTarget.checked;
-              setTargets(current => checked ? [...current, contact.mailboxId] : current.filter(id => id !== contact.mailboxId));
-            }}/>
-            <span className={`avatar ${avatarTone(contact.mailboxId)}`} aria-hidden="true">{initial(contact.displayName)}</span>
-            <span><strong>{contact.displayName}</strong></span>
-          </label>)}
+          {verified.map(contact => {
+            const alias = remarkFor(remarks, contact.mailboxId);
+            const name = alias || contact.displayName;
+            return <label className="recipient-row" key={contact.mailboxId}>
+              <input type="checkbox" checked={targets.includes(contact.mailboxId)} onChange={event => {
+                const checked = event.currentTarget.checked;
+                setTargets(current => checked ? [...current, contact.mailboxId] : current.filter(id => id !== contact.mailboxId));
+              }}/>
+              <span className={`avatar ${avatarTone(contact.mailboxId)}`} aria-hidden="true">{initial(name)}</span>
+              <span><strong>{name}</strong>{alias && <small>原名：{contact.displayName}</small>}</span>
+            </label>;
+          })}
         </div>
       </fieldset>
       <p className="field-help">每项最多 10 GiB，附件会逐项加密。</p>

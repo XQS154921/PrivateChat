@@ -11,6 +11,7 @@ type HistoryPage = { messages: Message[]; hasOlder: boolean };
 type Props = {
   textControls: TextControls;
   active: Contact;
+  remark: string;
   localName: string;
   avatar: string;
   revision: number;
@@ -31,10 +32,11 @@ const atBottom = (node: HTMLElement) =>
   node.clientHeight > 0 && node.scrollHeight - node.scrollTop - node.clientHeight <= 2;
 
 export function Conversation({
-  active, localName, avatar, revision, foreground, jump, demoMessages, working, sending, act, retry,
+  active, remark, localName, avatar, revision, foreground, jump, demoMessages, working, sending, act, retry,
   textControls, verify, refreshUnread, failed,
 }: Props) {
   const peer = active.mailboxId;
+  const peerName = remark || active.displayName;
   const [history, setHistory] = useState(emptyHistory);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [atLatest, setAtLatest] = useState(false);
@@ -139,8 +141,9 @@ export function Conversation({
       setAtLatest(follow.current);
     }}>
       {!hasMessages ? <div className="conversation-empty">
-        <div className={`large-avatar ${avatarTone(peer)}`} aria-hidden="true">{initial(active.displayName)}</div>
-        <h2>{active.displayName}</h2>
+        <div className={`large-avatar ${avatarTone(peer)}`} aria-hidden="true">{initial(peerName)}</div>
+        <h2>{peerName}</h2>
+        {remark && <p className="conversation-original">原名：{active.displayName}</p>}
         <p>{active.verified ? "设备身份已核验，发一条消息吧。" : "双方都需要添加对方的地址卡并核验。"}</p>
         {!preview && <button className="text-button" onClick={verify}><KeyRound size={16} aria-hidden="true"/>查看安全码</button>}
       </div> : <div className="message-stack" ref={stack}>
@@ -154,7 +157,7 @@ export function Conversation({
           {message.state === "recalled" ? <div className="recalled-note">{message.body}</div> :
           <div className={`message-row ${message.mine ? "mine" : "theirs"}`}>
             <span className={`avatar message-avatar ${message.mine ? "avatar-self" : avatarTone(peer)}`}
-              aria-hidden="true">{message.mine && avatar ? <img src={avatar} alt=""/> : initial(message.mine ? localName : active.displayName)}</span>
+              aria-hidden="true">{message.mine && avatar ? <img src={avatar} alt=""/> : initial(message.mine ? localName : peerName)}</span>
             <div className={`bubble-wrap ${message.mine ? "own-bubble-wrap" : ""}`}>
               {message.file ? <div className="message-bubble"><AttachmentCard message={message} act={act} working={working.includes(message.file.id)}/></div> : actions.textBubble(message)}
               <div className="message-time">

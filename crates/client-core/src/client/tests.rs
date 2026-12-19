@@ -8,6 +8,12 @@ async fn devices() -> (TempDir, Client, Client, Client) {
     devices_with_admin("").await
 }
 async fn devices_with_admin(hash: &str) -> (TempDir, Client, Client, Client) {
+    devices_with_relay(hash, |app| app).await
+}
+async fn devices_with_relay(
+    hash: &str,
+    wrap: impl FnOnce(axum::Router) -> axum::Router,
+) -> (TempDir, Client, Client, Client) {
     let dir = TempDir::new().unwrap();
     let state = AppState::new(dir.path(), TOKEN.into(), DEFAULT_STORAGE_QUOTA_BYTES)
         .await
@@ -16,7 +22,8 @@ async fn devices_with_admin(hash: &str) -> (TempDir, Client, Client, Client) {
         .unwrap();
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", socket.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(socket, router(state)).await.unwrap() });
+    let app = wrap(router(state));
+    tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
     let open = |name: &str| Client::open(dir.path().join(name)).unwrap();
     let (a, b, c) = (open("a"), open("b"), open("c"));
     for (client, name) in [(&a, "Windows"), (&b, "手机"), (&c, "平板")] {
@@ -336,6 +343,100 @@ async fn selected_devices_receive_one_encrypted_object_then_sender_can_revoke_th
     let revoked = file_id(&b, &aid);
     assert!(b.run_transfer(&revoked).await.is_err());
     assert!(b.saved_file(&revoked).is_err());
+}
+#[tokio::test]
+async fn receive_reports_streamed_bytes_before_first_checkpoint() {
+    let (dir, a, b, _) = devices().await;
+    let (aid, bid) = pair(&a, &b);
+    let bytes = vec![17; 1024 * 1024];
+    let path = dir.path().join("input");
+    fs::write(&path, &bytes).unwrap();
+    let id = a
+        .stage(
+            &[bid],
+            File::open(path).unwrap(),
+            bytes.len() as u64,
+            "photo.jpg".into(),
+            true,
+        )
+        .unwrap();
+    a.run_transfer(&id).await.unwrap();
+    b.poll().await.unwrap();
+    let offered = file_id(&b, &aid);
+    let mut saw_partial = false;
+    let receive = b.run_transfer(&offered);
+    tokio::pin!(receive);
+    loop {
+        tokio::select! {
+            result = &mut receive => { result.unwrap(); break; }
+            _ = tokio::task::yield_now() => {
+                let db = b.db().unwrap();
+                let view = b.file_view(&db, offered.clone()).unwrap();
+                if view.active && view.progress > 0 && view.progress < view.size {
+                    let durable: u64 = db.query_row("SELECT progress FROM files WHERE id=?", [&offered], |row| row.get(0)).unwrap();
+                    assert_eq!(durable, 0);
+                    saw_partial = true;
+                }
+            }
+        }
+    }
+    assert!(
+        saw_partial,
+        "single-chunk receive jumped directly from zero to complete"
+    );
+    assert_eq!(
+        fs::read(b.saved_file(&offered).unwrap().path).unwrap(),
+        bytes
+    );
+}
+#[tokio::test]
+async fn second_request_starts_while_first_chunk_is_in_flight() {
+    use axum::extract::Request;
+    use axum::middleware::{from_fn, Next};
+    use std::sync::Arc;
+    use tokio::time::{timeout, Duration};
+    let second = Arc::new(tokio::sync::Notify::new());
+    let (dir, a, b, _) = devices_with_relay("", |app| {
+        app.layer(from_fn(move |req: Request, next: Next| {
+            let second = second.clone();
+            async move {
+                if req.method() == "GET" {
+                    let path = req.uri().path();
+                    if path.ends_with("/chunks/0") {
+                        timeout(Duration::from_secs(5), second.notified())
+                            .await
+                            .expect("serialized downloads");
+                    } else if path.ends_with("/chunks/1") {
+                        second.notify_one();
+                    }
+                }
+                next.run(req).await
+            }
+        }))
+    })
+    .await;
+    let (aid, bid) = pair(&a, &b);
+    let mut bytes = vec![23; crate::FILE_CHUNK_BYTES as usize];
+    bytes.extend_from_slice(b"last chunk");
+    let path = dir.path().join("input");
+    fs::write(&path, &bytes).unwrap();
+    let id = a
+        .stage(
+            &[bid],
+            File::open(path).unwrap(),
+            bytes.len() as u64,
+            "file.bin".into(),
+            false,
+        )
+        .unwrap();
+    a.run_transfer(&id).await.unwrap();
+    b.poll().await.unwrap();
+    let offered = file_id(&b, &aid);
+    b.run_transfer(&offered).await.unwrap();
+    assert_eq!(
+        fs::read(b.saved_file(&offered).unwrap().path).unwrap(),
+        bytes
+    );
 }
 #[tokio::test]
 async fn interrupted_multi_chunk_receive_resumes_at_durable_boundary() {

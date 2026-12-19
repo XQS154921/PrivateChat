@@ -2,6 +2,7 @@ import { ContactRound, MessageSquareMore, Plus, Puzzle, Search, Settings2, UserP
 import { Members, type ServerMember, type useMembers } from "./Members";
 import { avatarTone, initial } from "./avatar";
 import { clock, day, preview, type Snapshot } from "./api";
+import { remarkFor, type ContactRemarks } from "./contactRemarks";
 
 export type InboxView = "messages" | "contacts";
 
@@ -21,10 +22,11 @@ type Props = {
   onPlugins: () => void;
   onAdd: () => void;
   onRequest: (peer: string, accept: boolean) => void;
+  remarks: ContactRemarks;
 };
 
 export function InboxSidebar({
-  directory, busy, onAddMember, snapshot, peer, view, query, onSelectView, onSearch, onOpenChat, avatar, onDevice, onPlugins, onAdd, onRequest,
+  directory, busy, onAddMember, snapshot, peer, view, query, onSelectView, onSearch, onOpenChat, avatar, onDevice, onPlugins, onAdd, onRequest, remarks,
 }: Props) {
   const isContacts = view === "contacts";
   const title = isContacts ? "联系人" : "消息";
@@ -32,8 +34,12 @@ export function InboxSidebar({
   const deviceLabel = snapshot.displayName ?? "本机设备";
   const search = query.trim().toLocaleLowerCase();
   const contacts = snapshot.contacts
-    .filter(contact => contact.displayName.toLocaleLowerCase().includes(search))
-    .sort((a, b) => isContacts ? a.displayName.localeCompare(b.displayName, "zh-CN") : b.time - a.time);
+    .map(contact => {
+      const alias = remarkFor(remarks, contact.mailboxId);
+      return { contact, alias, name: alias || contact.displayName };
+    })
+    .filter(({ contact, name }) => name.toLocaleLowerCase().includes(search) || contact.displayName.toLocaleLowerCase().includes(search))
+    .sort((a, b) => isContacts ? a.name.localeCompare(b.name, "zh-CN") : b.contact.time - a.contact.time);
   return <>
     <nav className="workspace-rail" aria-label="主导航">
       <div className="rail-brand" title="Private Chat"><MessageSquareMore size={24} aria-hidden="true"/></div>
@@ -88,7 +94,7 @@ export function InboxSidebar({
             </div>
           </div>)}
         </section>}
-        {isContacts && configured && !preview && <Members directory={directory} snapshot={snapshot} query={search}
+        {isContacts && configured && !preview && <Members directory={directory} snapshot={snapshot} query={search} remarks={remarks}
           onOpen={onOpenChat} onAdd={onAddMember} busy={busy}/>}
         {isContacts && configured && !preview && !!contacts.length && <h2 className="contact-group-title">我的联系人</h2>}
         {!contacts.length && !(isContacts && directory.members.length) && <div className="sidebar-empty">
@@ -96,15 +102,17 @@ export function InboxSidebar({
           <strong>{search ? "没有匹配的联系人" : configured ? "还没有联系人" : "创建本机身份"}</strong>
           {!search && <button className="text-button" onClick={onAdd}>{configured ? "添加联系人" : "前往设置连接服务器"}</button>}
         </div>}
-        {contacts.map(contact => {
+        {contacts.map(({ contact, alias, name }) => {
           const selected = peer === contact.mailboxId;
           const time = contact.time > 0 && (day(contact.time) === "今天" ? clock(contact.time) : day(contact.time));
+          const status = contact.verified ? "已核验设备" : "待核验设备";
+          const detail = isContacts ? status : contact.last || "暂无消息";
           return <button type="button" className={`contact-item${selected ? " active" : ""}`}
             aria-current={selected ? "true" : undefined} key={contact.mailboxId} onClick={() => onOpenChat(contact.mailboxId)}>
-            <span className={`avatar ${avatarTone(contact.mailboxId)}`} aria-hidden="true">{initial(contact.displayName)}</span>
+            <span className={`avatar ${avatarTone(contact.mailboxId)}`} aria-hidden="true">{initial(name)}</span>
             <span className="contact-lines">
-              <strong>{contact.displayName}</strong>
-              <span>{isContacts ? (contact.verified ? "已核验设备" : "待核验设备") : contact.last || "暂无消息"}</span>
+              <strong>{name}</strong>
+              <span>{alias && `原名：${contact.displayName} · `}{detail}</span>
             </span>
             <span className="contact-meta">
               {!isContacts && time && <span className="contact-time">{time}</span>}

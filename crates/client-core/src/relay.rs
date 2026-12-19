@@ -370,6 +370,18 @@ impl RelayClient {
         index: u32,
         expected_size: u32,
     ) -> Result<Vec<u8>, RelayError> {
+        self.download_with_progress(mailbox, file_id, index, expected_size, |_| true)
+            .await
+    }
+
+    pub(crate) async fn download_with_progress(
+        &self,
+        mailbox: &DeviceMailbox,
+        file_id: &str,
+        index: u32,
+        expected_size: u32,
+        mut keep_going: impl FnMut(usize) -> bool,
+    ) -> Result<Vec<u8>, RelayError> {
         validate_id(file_id)?;
         let response = self
             .request(
@@ -396,6 +408,9 @@ impl RelayClient {
                 return Err(RelayError::ChunkIntegrity);
             }
             bytes.extend_from_slice(&part);
+            if !keep_going(part.len()) {
+                return Err(RelayError::Paused);
+            }
         }
         if bytes.len() != expected_size as usize || hex_digest(&bytes) != expected_hash {
             return Err(RelayError::ChunkIntegrity);

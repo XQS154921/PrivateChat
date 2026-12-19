@@ -1,0 +1,126 @@
+.title-name-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.title-name-row h2 { min-width: 0; }
+.remark-toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 3px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: .72rem;
+  font-weight: 650;
+  white-space: nowrap;
+  transition: background-color 140ms, color 140ms, border-color 140ms;
+}
+.remark-toggle:hover, .remark-toggle:active, .remark-toggle[aria-expanded="true"] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.title-lines > .title-original {
+  display: block;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: .72rem;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remark-editor {
+  display: grid;
+  flex: none;
+  gap: 6px;
+  padding: 9px clamp(16px, 3vw, 32px) 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+.remark-editor-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+.remark-editor label {
+  color: var(--muted);
+  font-size: .78rem;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.remark-input {
+  flex: 1 1 220px;
+  min-width: 0;
+  min-height: 36px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  outline: 0;
+  background: var(--canvas);
+  color: var(--ink);
+  font-size: .86rem;
+}
+.remark-input::placeholder { color: var(--muted); }
+.remark-input:focus {
+  border-color: var(--accent);
+  background: var(--surface);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.remark-editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.remark-editor-actions button {
+  min-height: 36px;
+  padding-inline: 11px;
+  font-size: .8rem;
+}
+.remark-editor .remark-clear { color: var(--danger); }
+.remark-editor .remark-clear:hover:not(:disabled), .remark-editor .remark-clear:active:not(:disabled) {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+.remark-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: .74rem;
+  line-height: 1.5;
+}
+
+.conversation-empty .conversation-original { font-size: .8rem; }
+.verify-device strong {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.verify-device strong small {
+  color: var(--muted);
+  font-size: .7rem;
+  font-weight: 400;
+}
+
+@media (max-width: 480px) {
+  .remark-toggle {
+    width: 30px;
+    min-height: 30px;
+    padding: 0;
+    justify-content: center;
+  }
+  .remark-toggle span { display: none; }
+}
+@media (pointer: coarse), (max-width: 760px) {
+  .remark-editor { padding-inline: max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right)); }
+  .remark-input { font-size: 1rem; min-height: 42px; }
+  .remark-editor-actions button { min-height: 42px; }
+}

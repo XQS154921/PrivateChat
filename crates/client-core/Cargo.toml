@@ -9,6 +9,7 @@ rust-version.workspace = true
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 hpke = { version = "0.13", default-features = false, features = ["alloc", "x25519"] }
 rand = "0.9"

@@ -1,9 +1,10 @@
 use super::{messages::Content, *};
 use crate::{crypto::Attachment, FILE_CHUNK_BYTES};
+use futures_util::{stream, StreamExt};
 use std::{
     fs::{self, File},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
     },
 };
@@ -34,10 +35,16 @@ struct Transfer {
     progress: u64,
     expires: i64,
 }
+#[derive(Default)]
+pub(super) struct TransferStatus {
+    paused: AtomicBool,
+    // Network bytes are transient. Only authenticated, synced chunks advance SQLite.
+    received: AtomicU64,
+}
 struct Running<'a> {
     client: &'a Client,
     id: String,
-    paused: Arc<AtomicBool>,
+    status: Arc<TransferStatus>,
 }
 impl Drop for Running<'_> {
     fn drop(&mut self) {
@@ -52,12 +59,12 @@ impl Client {
         if map.contains_key(id) {
             return Err(Error::Input("任务进行中，请先暂停"));
         }
-        let paused = Arc::new(AtomicBool::new(false));
-        map.insert(id.to_owned(), paused.clone());
+        let status = Arc::new(TransferStatus::default());
+        map.insert(id.to_owned(), status.clone());
         Ok(Running {
             client: self,
             id: id.to_owned(),
-            paused,
+            status,
         })
     }
     pub fn pause(&self, id: &str) -> Result<()> {
@@ -67,7 +74,7 @@ impl Client {
             .map_err(|_| Error::Interrupted)?
             .get(id)
         {
-            flag.store(true, Ordering::Relaxed);
+            flag.paused.store(true, Ordering::Relaxed);
         }
         Ok(())
     }
@@ -98,11 +105,12 @@ impl Client {
     }
     pub(super) fn file_view(&self, db: &Connection, id: String) -> Result<FileView> {
         let task = Self::transfer(db, &id)?;
-        let active = self
+        let live = self
             .transfers
             .lock()
             .map_err(|_| Error::Interrupted)?
-            .contains_key(&id);
+            .get(&id)
+            .map(|status| status.received.load(Ordering::Relaxed));
         let recipients =
             db.query_row("SELECT COUNT(*) FROM messages WHERE file=?", [&id], |r| {
                 r.get(0)
@@ -117,8 +125,11 @@ impl Client {
             size: task.descriptor.size,
             image: task.descriptor.image,
             state,
-            progress: task.progress,
-            active,
+            progress: task
+                .progress
+                .max(live.unwrap_or_default())
+                .min(task.descriptor.size),
+            active: live.is_some(),
             recipients,
         })
     }
@@ -187,12 +198,12 @@ impl Client {
             self.update_file(id, "expired", task.progress)?;
             return Err(Error::Input("文件未送达且已超过 7 天，请重新发送"));
         }
-        if running.paused.load(Ordering::Relaxed) {
+        if running.status.paused.load(Ordering::Relaxed) {
             return Ok(());
         }
         let result = match (task.outgoing, task.state.as_str()) {
-            (true, "staged") => self.upload(&task, &running.paused).await,
-            (false, "offered" | "partial" | "saved") => self.download(&task, &running.paused).await,
+            (true, "staged") => self.upload(&task, &running.status.paused).await,
+            (false, "offered" | "partial" | "saved") => self.download(&task, &running.status).await,
             _ => return Err(Error::Input("此文件任务已结束")),
         };
         match result {
@@ -271,7 +282,7 @@ impl Client {
         let _ = fs::remove_file(path);
         Ok(())
     }
-    async fn download(&self, task: &Transfer, paused: &AtomicBool) -> Result<()> {
+    async fn download(&self, task: &Transfer, status: &TransferStatus) -> Result<()> {
         let me = self.session()?;
         let id = &task.id;
         let remote = task.remote.as_ref().ok_or(Error::Interrupted)?;
@@ -286,22 +297,45 @@ impl Client {
                 .write(true)
                 .open(&part)
                 .await?;
-            let offset =
-                task.progress.min(target.metadata().await?.len()) / u64::from(FILE_CHUNK_BYTES);
-            target
-                .seek(std::io::SeekFrom::Start(
-                    offset * u64::from(FILE_CHUNK_BYTES),
-                ))
-                .await?;
-            for i in offset as u32..layout.chunk_count {
-                if paused.load(Ordering::Relaxed) {
+            let durable = task
+                .progress
+                .min(target.metadata().await?.len())
+                .min(desc.size);
+            let chunk = u64::from(FILE_CHUNK_BYTES);
+            let offset = if durable == desc.size {
+                layout.chunk_count
+            } else {
+                (durable / chunk) as u32
+            };
+            let start = (u64::from(offset) * chunk).min(desc.size);
+            if start != task.progress {
+                self.update_file(id, "partial", start)?;
+            }
+            status.received.store(start, Ordering::Relaxed);
+            target.seek(std::io::SeekFrom::Start(start)).await?;
+            // Overlap two requests, but commit in order so a restart always sees a
+            // contiguous verified prefix. Dropping the stream cancels prefetch.
+            let mut chunks = stream::iter(offset..layout.chunk_count)
+                .map(|i| async move {
+                    if status.paused.load(Ordering::Relaxed) {
+                        return Err(Error::Network(RelayError::Paused));
+                    }
+                    let size = layout.expected_chunk_bytes(i).ok_or(Error::Interrupted)?;
+                    let bytes = me
+                        .relay
+                        .download_with_progress(&me.account.mailbox, remote, i, size, |n| {
+                            status.received.fetch_add(n as u64, Ordering::Relaxed);
+                            !status.paused.load(Ordering::Relaxed)
+                        })
+                        .await?;
+                    Ok((i, size, bytes))
+                })
+                .buffered(2);
+            while let Some(result) = chunks.next().await {
+                let (i, size, mut bytes) = result?;
+                if status.paused.load(Ordering::Relaxed) {
                     return Ok(());
                 }
-                let size = layout.expected_chunk_bytes(i).ok_or(Error::Interrupted)?;
-                let mut bytes = me
-                    .relay
-                    .download_chunk(&me.account.mailbox, remote, i, size)
-                    .await?;
                 desc.open_chunk(i, &mut bytes)?;
                 target.write_all(&bytes).await?;
                 target.sync_data().await?;

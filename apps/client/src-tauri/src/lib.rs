@@ -3,6 +3,8 @@ mod android_inbox;
 mod assistant;
 mod pictures;
 mod updates;
+#[cfg(windows)]
+mod windows_inbox;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use private_chat_core::{
     client::{AdminMember, Client, Error, ExportSummary, HistoryPage, ServerMember, Snapshot},
@@ -166,10 +168,23 @@ async fn verify(runtime: Runtime<'_>, peer: String, code: String) -> Reply<()> {
     runtime.verify(&peer, &code).map_err(explain)
 }
 #[tauri::command]
-async fn poll_inbox(runtime: Runtime<'_>) -> Reply<usize> {
+async fn poll_inbox(runtime: Runtime<'_>, webview: Webview) -> Reply<usize> {
+    #[cfg(windows)]
+    let count = windows_inbox::poll(&runtime).await.map_err(explain)?;
+    #[cfg(not(windows))]
     let count = runtime.poll().await.map_err(explain)?;
+    #[cfg(not(target_os = "android"))]
+    let _ = webview;
+    #[cfg(target_os = "android")]
+    if count > 0 {
+        android_inbox::incoming(&webview);
+    }
     #[cfg(target_os = "android")]
     if android_inbox::REFRESH.swap(false, Ordering::AcqRel) {
+        return Ok(count.max(1));
+    }
+    #[cfg(windows)]
+    if windows_inbox::REFRESH.swap(false, Ordering::AcqRel) {
         return Ok(count.max(1));
     }
     Ok(count)
@@ -213,7 +228,11 @@ async fn send_text(runtime: Runtime<'_>, seq: i64) -> Reply<()> {
     runtime.send_text(seq).await.map_err(explain)
 }
 #[tauri::command]
-async fn transfer(runtime: Runtime<'_>, id: String) -> Reply<()> {
+async fn transfer(runtime: Runtime<'_>, webview: Webview, id: String) -> Reply<()> {
+    #[cfg(target_os = "android")]
+    let _work = android_inbox::FileWork::start(&webview);
+    #[cfg(not(target_os = "android"))]
+    let _ = webview;
     runtime.run_transfer(&id).await.map_err(explain)
 }
 #[tauri::command]
@@ -328,6 +347,8 @@ async fn stage_attachment(
     }
 
     // Only the native picker creates these resources. No file path comes from the webview.
+    #[cfg(target_os = "android")]
+    let _work = android_inbox::FileWork::start(&webview);
     let client = runtime.inner().clone();
     let picked = selected.clone();
     let result =
@@ -376,20 +397,41 @@ fn prepare_attachment(
 }
 #[tauri::command]
 async fn message_notifications(webview: Webview, open_settings: bool) -> Reply<bool> {
+    android_setting(webview, Some(open_settings), None).await
+}
+#[tauri::command]
+async fn background_messages(webview: Webview, enabled: Option<bool>) -> Reply<bool> {
+    android_setting(webview, None, enabled).await
+}
+async fn android_setting(
+    webview: Webview,
+    open_settings: Option<bool>,
+    enabled: Option<bool>,
+) -> Reply<bool> {
     #[cfg(target_os = "android")]
     {
         let (tx, rx) = tokio::sync::oneshot::channel();
         webview
             .with_webview(move |view| {
                 view.jni_handle().exec(move |env, activity, _| {
-                    let value = env
-                        .call_method(
+                    let value = if let Some(open) = open_settings {
+                        env.call_method(
                             activity,
                             "messageNotifications",
                             "(Z)Z",
-                            &[jni::objects::JValue::Bool(open_settings.into())],
+                            &[jni::objects::JValue::Bool(open.into())],
                         )
-                        .and_then(|v| v.z());
+                    } else {
+                        env.call_method(
+                            activity,
+                            "backgroundMessages",
+                            "(I)Z",
+                            &[jni::objects::JValue::Int(
+                                enabled.map(i32::from).unwrap_or(-1),
+                            )],
+                        )
+                    }
+                    .and_then(|v| v.z());
                     if value.is_err() {
                         let _ = env.exception_clear();
                     }
@@ -406,7 +448,7 @@ async fn message_notifications(webview: Webview, open_settings: bool) -> Reply<b
     }
     #[cfg(not(target_os = "android"))]
     {
-        let _ = (webview, open_settings);
+        let _ = (webview, open_settings, enabled);
         Ok(false)
     }
 }
@@ -514,6 +556,10 @@ pub fn run() {
             let client = android_inbox::shared_client(dir)?;
             #[cfg(not(target_os = "android"))]
             let client = Arc::new(Client::open(dir)?);
+            #[cfg(windows)]
+            if let Some(window) = app.get_webview_window("main") {
+                windows_inbox::watch(window, client.clone());
+            }
             app.manage(client);
             Ok(())
         })
@@ -555,6 +601,7 @@ pub fn run() {
             export_chat,
             open_project,
             message_notifications,
+            background_messages,
             pictures::preview_selection,
             pictures::preview_image
         ])

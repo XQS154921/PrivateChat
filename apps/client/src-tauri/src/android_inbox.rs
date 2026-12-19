@@ -10,6 +10,42 @@ use std::{path::PathBuf, sync::Mutex, time::Duration};
 static CLIENT: Mutex<Option<Arc<Client>>> = Mutex::new(None);
 pub static REFRESH: AtomicBool = AtomicBool::new(false);
 
+fn signal(webview: &Webview, transfer: Option<bool>) {
+    let _ = webview.with_webview(move |view| {
+        view.jni_handle().exec(move |env, activity, _| {
+            let result = match transfer {
+                Some(active) => env.call_method(
+                    activity,
+                    "fileWork",
+                    "(Z)V",
+                    &[jni::objects::JValue::Bool(active.into())],
+                ),
+                None => env.call_method(activity, "incoming", "()V", &[]),
+            };
+            if result.is_err() {
+                let _ = env.exception_clear();
+            }
+        });
+    });
+}
+
+pub fn incoming(webview: &Webview) {
+    signal(webview, None);
+}
+
+pub struct FileWork<'a>(&'a Webview);
+impl<'a> FileWork<'a> {
+    pub fn start(webview: &'a Webview) -> Self {
+        signal(webview, Some(true));
+        Self(webview)
+    }
+}
+impl Drop for FileWork<'_> {
+    fn drop(&mut self) {
+        signal(self.0, Some(false));
+    }
+}
+
 pub fn shared_client(dir: PathBuf) -> Result<Arc<Client>, Error> {
     let mut current = CLIENT.lock().map_err(|_| Error::Interrupted)?;
     if let Some(client) = current.as_ref() {

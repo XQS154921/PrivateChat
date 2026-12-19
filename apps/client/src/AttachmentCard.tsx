@@ -12,15 +12,21 @@ export function AttachmentCard({ message, act, working }: { message: Message; ac
   const completed = file.state === "saved" || file.state === "received";
   const active = working || file.active;
   const canTransfer = ["offered", "partial", "staged", "saved"].includes(file.state);
-  const percent = Math.floor(file.progress / file.size * 100);
+  const bytes = Math.max(0, Math.min(file.progress, file.size));
+  const percent = Math.min(99, Math.floor(bytes / Math.max(1, file.size) * 100));
+  const status = active
+    ? completed ? "已保存，正在确认" : bytes === file.size
+      ? message.mine ? "正在投递" : "正在校验"
+      : `${message.mine ? "发送" : "接收"} ${percent}%`
+    : labels[file.state];
   const Icon = file.image ? Image : FileLock2;
   return <div className="attachment">
     {file.image && (completed || (message.mine && file.state !== "revoked")) && file.size <= 32*1024*1024 &&
       <PictureButton key={file.id} id={file.id} name={message.body} onOpen={() => act("preview_image", file)}/>}
     <div className="file-info"><span><Icon size={23} /></span><div><strong>{message.body}</strong>
-      <small>{size(file.size)} · {active ? `${percent}%` : labels[file.state]}{message.mine && file.recipients > 1 ? ` · ${file.recipients} 人` : ""}</small></div>
+      <small>{(active || file.state === "partial") && !completed && `${size(bytes)} / `}{size(file.size)} · {status}{message.mine && file.recipients > 1 ? ` · ${file.recipients} 人` : ""}</small></div>
     </div>
-    {active && <progress value={file.progress} max={file.size} />}
+    {active && <progress value={bytes} max={file.size} aria-label={status} />}
     <div className="file-actions">
       {active && <button onClick={() => act("pause", file)}><Pause size={14}/>暂停</button>}
       {!active && canTransfer && <button onClick={() => act("transfer", file)}><Download size={14}/>{file.state === "offered" ? "接收" : file.state === "saved" ? "重试确认" : "继续传输"}</button>}

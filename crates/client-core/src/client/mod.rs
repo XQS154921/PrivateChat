@@ -142,8 +142,7 @@ pub struct Client {
     dir: PathBuf,
     session: OnceLock<Session>,
     sync: tokio::sync::Mutex<()>,
-    transfers:
-        Mutex<std::collections::HashMap<String, std::sync::Arc<std::sync::atomic::AtomicBool>>>,
+    transfers: Mutex<std::collections::HashMap<String, std::sync::Arc<files::TransferStatus>>>,
     slots: tokio::sync::Semaphore,
 }
 #[derive(Serialize, Deserialize)]
