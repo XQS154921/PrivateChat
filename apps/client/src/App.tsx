@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState, type FormEvent } from "react";
 import { onBackButtonPress } from "@tauri-apps/api/app";
-import { ArrowLeft, Check, Ellipsis, Pencil, UserRound, Search, Palette, Clipboard, KeyRound, LockKeyhole, MessageCircle, MessageSquareMore, RefreshCw, Server, Settings2, ShieldAlert, ShieldCheck, UserPlus, X } from "lucide-react";
+import { ArrowLeft, Check, Ellipsis, Pencil, UserRound, Search, Palette, Clipboard, KeyRound, LockKeyhole, MessageCircle, MessageSquareMore, RefreshCw, Server, Settings2, ShieldAlert, ShieldCheck, Trash2, UserPlus, X } from "lucide-react";
 import type { Action } from "./AttachmentCard";
 import { AttachmentDialog, type AttachmentDialogHandle, type AttachmentMode } from "./AttachmentDialog";
 import { Conversation } from "./Conversation";
@@ -30,7 +30,7 @@ import { remarkFor, useContactRemarks } from "./contactRemarks";
 import "./mobile.css";
 import "./contactRemarks.css";
 
-const titles = { ai: "AI 对话", admin: "服务器管理", connect: "连接自建服务器", contact: "添加联系人", device: "设置", profile: "个人资料", appearance: "个性化", verify: "核验设备身份", revoke: "撤销文件", image: "查看图片" };
+const titles = { removeContact: "删除联系人", ai: "AI 对话", admin: "服务器管理", connect: "连接自建服务器", contact: "添加联系人", device: "设置", profile: "个人资料", appearance: "个性化", verify: "核验设备身份", revoke: "撤销文件", image: "查看图片" };
 type Modal = keyof typeof titles;
 const noMessages: typeof demoThreads[string] = [];
 
@@ -184,6 +184,20 @@ function App() {
     const form = Object.fromEntries(new FormData(e.currentTarget));
     setBusy(true); setError("");
     try {
+      if (modal === "removeContact" && active) {
+        if (!preview) await call("remove_contact", { peer });
+        ++snapshotRequest.current;
+        setSnapshot(current => ({ ...current, contacts: current.contacts.filter(c => c.mailboxId !== peer) }));
+        setPeer(snapshot.contacts.find(c => c.mailboxId !== peer)?.mailboxId ?? "");
+        setQuotes(current => ({ ...current, [peer]: "" }));
+        setDrafts(current => ({ ...current, [peer]: "" }));
+        setToolsOpen(false);
+        returnToList();
+        open(null);
+        setNotice(clearRemark(peer) ? "已删除联系人" : "已删除联系人，未能清除本机备注");
+        await refresh();
+        return;
+      }
       if (modal === "connect") await call("enroll_device", form);
       if (modal === "contact") { const id = await call<string>("add_contact", form); changePeer(id); setQuery(""); }
       if (modal === "verify" && active) await call("verify", { peer, code: active.code });
@@ -299,9 +313,13 @@ function App() {
     } catch (e) { failed(e); }
   }
   if (loading) return <main className="loading-screen"><MessageCircle size={22} />正在打开本机空间…</main>;
-  return <div className={`app-shell${mobileOpen ? " mobile-chat-open" : ""}`}>
+  return <div className={`app-shell${mobileOpen ? " mobile-chat-open" : ""}`}
+    onContextMenu={e => {
+      if (!(e.target instanceof Element && e.target.closest('input, textarea, [contenteditable="true"]'))) e.preventDefault();
+    }}>
     <InboxSidebar directory={directory} busy={busy} onAddMember={addMember} snapshot={snapshot} peer={peer} query={query} view={view}
-      onSelectView={selectView} onSearch={setQuery} onOpenChat={changePeer} avatar={appearance.value.avatar} onDevice={device} onAdd={add} onPlugins={() => setPluginEntry("manage")}
+      onSelectView={selectView} onSearch={setQuery} onOpenChat={changePeer}
+      onContactTools={id => { changePeer(id); setError(""); setToolsOpen(true); }} avatar={appearance.value.avatar} onDevice={device} onAdd={add} onPlugins={() => setPluginEntry("manage")}
       onRequest={(id, accept) => void handleContactRequest(id, accept)} remarks={remarks}/>
     <main className="main-panel">
       <header className="topbar">
@@ -337,7 +355,7 @@ function App() {
             title={active && !preview ? "查看安全码" : "本机设置"} onClick={() => active && !preview ? open("verify") : device()}>
             {active && !preview ? <ShieldCheck size={21} aria-hidden="true"/> : <Settings2 size={21} aria-hidden="true"/>}
           </button>
-          {active && <button className="icon-button chat-more" aria-label="更多聊天功能" title="查找聊天记录、文件和导出"
+          {active && <button className="icon-button chat-more" aria-label="更多聊天功能" title="查找聊天记录、文件、导出和删除联系人"
             onClick={() => { setError(""); setToolsOpen(true); }}><Ellipsis size={22}/></button>}
         </div>
       </header>
@@ -402,6 +420,8 @@ function App() {
           <button className="icon-button dialog-close" aria-label="关闭" onClick={dismissModal}><X size={18}/></button>
         </div>
         <ChatTools key={peer} contact={active} remark={activeRemark} history={historyExport} demo={demoMessages[peer] ?? noMessages} revision={revision} working={working} act={act}/>
+        <button type="button" className="remove-contact" disabled={busy || historyExport.running}
+          onClick={() => open("removeContact")}><Trash2 size={16}/>删除联系人</button>
       </section>
     </div>}
     <section hidden={modal !== "ai"} ref={modal === "ai" ? dialogRef : undefined} className={modal==="ai" ? "settings-page" : undefined} role={modal==="ai" ? "dialog" : undefined} aria-modal="true" aria-labelledby={modal==="ai" ? "dialog-title" : undefined}>
@@ -419,11 +439,11 @@ function App() {
       <section key={modal} ref={dialogRef} className={modal === "appearance" ? "dialog appearance-dialog" : modal === "image" ? "dialog picture-dialog" : "dialog"} role="dialog" aria-modal="true" aria-labelledby="dialog-title">
         <div className="dialog-head">
           <div className="dialog-icon">
-            {modal === "profile" ? <UserRound size={19}/> : modal === "appearance" ? <Palette size={19}/> : modal === "connect" ? <Server size={19}/> : <KeyRound size={19}/>}
+            {modal === "removeContact" ? <Trash2 size={19}/> : modal === "profile" ? <UserRound size={19}/> : modal === "appearance" ? <Palette size={19}/> : modal === "connect" ? <Server size={19}/> : <KeyRound size={19}/>}
           </div>
           <div>
             <h2 id="dialog-title">{titles[modal]}</h2>
-            <p>{modal === "profile" ? "修改本机昵称和头像" : modal === "appearance" ? "头像和外观仅本机可见" :
+            <p>{modal === "removeContact" ? "仅在本机生效" : modal === "profile" ? "修改本机昵称和头像" : modal === "appearance" ? "头像和外观仅本机可见" :
               modal === "connect" ? "创建仅属于此设备的独立身份" :
               modal === "contact" ? "与对方交换设备地址卡" :
               modal === "verify" ? "请逐字核对，差一个字符都不要接受" : "数据只在本机和你指定的设备间传递"}</p>
@@ -448,6 +468,16 @@ function App() {
           {invite && <div className="generated-code"><span>仅包含公开设备身份，不含私钥或信箱令牌</span><code>{invite}</code><button type="button" className="secondary-button" onClick={() => void copy()}>复制地址卡</button></div>}
         </form>}
         {modal === "verify" && active && <form className="dialog-form" onSubmit={submit}><div className="verify-device"><strong>{activeName}{activeRemark && <small>原名：{active.displayName}</small>}</strong><span>{active.verified ? "本机已确认此设备" : "未核验，不要向对方发送内容"}</span></div><div className="safety-code" aria-label="需要人工核对的安全码">{active.code.split(" ").map((chunk,i)=><span key={i}>{chunk}</span>)}</div><p className="field-help">安全码由双方的公开设备密钥与中继地址生成。请双方独立查看，再通过另一个可信渠道核对。</p>{active.verified ? <div className="inline-caution"><ShieldCheck size={15}/>已核验。若设备密钥变化，请重新核对；密钥轮换暂不支持。</div> : <label><span className="checkbox-row"><input type="checkbox" required/>我已与对方逐字核对全部安全码，并确认完全一致</span></label>}{error && <p className="form-error">{error}</p>}<div className="dialog-actions"><button type="button" className="secondary-button" onClick={() => {void navigator.clipboard?.writeText(active.code).then(()=>setNotice("安全码已复制"),()=>setNotice("复制失败，请手动选择"))}}><Clipboard size={15}/>复制安全码</button><button className="primary-button" disabled={busy || active.verified}>{busy ? "正在核验…" : active.verified ? "已核验" : "确认并允许加密通信"}</button></div></form>}
+        {modal === "removeContact" && active && <form className="dialog-form" onSubmit={submit}>
+          <p className="remove-name">确定删除「{activeName}」{activeRemark && `（原名：${active.displayName}）`}吗？</p>
+          <p className="field-help">聊天记录和已接收的附件保留在本机。重新添加同一设备后可以查看记录，聊天前需再次核验。</p>
+          <div className="inline-caution"><ShieldAlert size={18}/><span>将清除备注和草稿，取消发给对方的待发消息和文件。对方设备上的内容不受影响。</span></div>
+          {error && <p role="alert" className="form-error">{error}</p>}
+          <div className="dialog-actions">
+            <button type="button" className="secondary-button" disabled={busy} onClick={dismissModal}>取消</button>
+            <button className="danger-button" disabled={busy}>{busy ? "正在删除…" : "确认删除"}</button>
+          </div>
+        </form>}
         {modal === "revoke" && removal && <form className="dialog-form" onSubmit={submit}><div className="inline-caution"><ShieldAlert size={18}/>撤销后，所有尚未完成的收件人都将无法再下载服务器上的密文。已经保存到收件人设备的副本无法远程删除。</div>{error && <p className="form-error">{error}</p>}<div className="dialog-actions"><button type="button" className="secondary-button" onClick={() => open(null)}>保留文件</button><button className="danger-button" disabled={busy}>{busy ? "撤销中…" : "立即撤销并删除中继副本"}</button></div></form>}
         {modal === "image" && <PictureViewer src={picture}/>}
       </section>

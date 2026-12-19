@@ -285,7 +285,7 @@ impl Client {
         packet: &[u8],
     ) -> Result<bool> {
         if db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM contacts WHERE peer=?) OR EXISTS(SELECT 1 FROM contact_requests WHERE peer=? AND direction='in')",
+            "SELECT EXISTS(SELECT 1 FROM contacts WHERE peer=? AND removed=0) OR EXISTS(SELECT 1 FROM contact_requests WHERE peer=? AND direction='in')",
             params![peer, peer], |r| r.get::<_, bool>(0),
         )? {
             return Ok(false);
@@ -325,7 +325,7 @@ impl Client {
         let tx = db.transaction()?;
         tx.execute("DELETE FROM pending WHERE expires<=?", [now()])?;
         let packets = {
-            let mut q=tx.prepare("SELECT p.id,p.peer,p.packet,EXISTS(SELECT 1 FROM contacts c WHERE c.peer=p.peer),EXISTS(SELECT 1 FROM contacts c WHERE c.peer=p.peer AND c.verified=1) FROM pending p WHERE packet IS NOT NULL ORDER BY p.rowid LIMIT 32")?;
+            let mut q=tx.prepare("SELECT p.id,p.peer,p.packet,EXISTS(SELECT 1 FROM contacts c WHERE c.peer=p.peer AND c.removed=0),EXISTS(SELECT 1 FROM contacts c WHERE c.peer=p.peer AND c.verified=1) FROM pending p WHERE packet IS NOT NULL ORDER BY p.rowid LIMIT 32")?;
             let rows = q.query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,

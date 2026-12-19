@@ -1,6 +1,6 @@
 [package]
 name = "private-chat-client"
-version = "0.1.7"
+version = "0.1.8"
 description = "Private Chat Windows and Android client"
 authors = ["Private Chat contributors"]
 edition = "2021"

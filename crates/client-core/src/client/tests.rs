@@ -755,3 +755,82 @@ async fn different_devices_can_login_and_logout_independently() {
     b.admin_logout().await.unwrap();
     assert!(b.admin_members().await.is_err());
 }
+
+#[tokio::test]
+async fn removing_contact_stops_delivery_but_keeps_history_and_other_recipients() {
+    let (dir, a, b, c) = devices().await;
+    let (aid, bid) = pair(&a, &b);
+    let (aid_c, cid) = pair(&a, &c);
+    b.send_text(b.queue_text(&aid, "保留").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(a.poll().await.unwrap(), 1);
+    let seq = a.queue_text(&bid, "取消").unwrap();
+    let shared = a
+        .stage(
+            &[bid.clone(), cid.clone()],
+            &b"shared"[..],
+            6,
+            "photo.png".into(),
+            false,
+        )
+        .unwrap();
+    let single = a
+        .stage(
+            std::slice::from_ref(&bid),
+            &b"only"[..],
+            4,
+            "only.txt".into(),
+            false,
+        )
+        .unwrap();
+    a.remove_contact(&bid).unwrap();
+    drop(a);
+    let a = Client::open(dir.path().join("a")).unwrap();
+    let contacts = a.snapshot().unwrap().contacts;
+    assert_eq!(contacts.len(), 1);
+    assert_eq!(contacts[0].mailbox_id, cid);
+    assert_eq!(a.unread_summary().unwrap().0, 0);
+    assert!(a.send_text(seq).await.is_err());
+    assert!(a.queue_text(&bid, "拒绝").is_err());
+    assert!(!a.path(&single, "out").exists());
+    a.run_transfer(&shared).await.unwrap();
+    assert_eq!(c.poll().await.unwrap(), 1);
+    assert_eq!(c.history(&aid_c, None).unwrap()[0].body, "photo.png");
+    assert!(pending(&b).await.is_empty());
+    b.send_text(b.queue_text(&aid, "忽略").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(a.poll().await.unwrap(), 0);
+    assert_eq!(a.snapshot().unwrap().pending, 0);
+    assert!(pending(&a).await.is_empty());
+    a.add_contact(&b.invite().unwrap(), "").unwrap();
+    assert!(a.queue_text(&bid, "需重新核验").is_err());
+    let history = a.history(&bid, None).unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].body, "保留");
+}
+
+#[tokio::test]
+async fn version_two_contacts_upgrade_and_can_accept_a_new_request_after_removal() {
+    let (dir, a, b, _) = devices().await;
+    let (aid, bid) = pair(&a, &b);
+    a.db()
+        .unwrap()
+        .execute_batch("ALTER TABLE contacts DROP COLUMN removed; PRAGMA user_version=2;")
+        .unwrap();
+    drop(a);
+    let a = Client::open(dir.path().join("a")).unwrap();
+    assert!(a.snapshot().unwrap().contacts[0].verified);
+    a.remove_contact(&bid).unwrap();
+    assert!(a.snapshot().unwrap().contacts.is_empty());
+    b.remove_contact(&aid).unwrap();
+    b.add_contact(&a.invite().unwrap(), "").unwrap();
+    b.poll().await.unwrap();
+    assert_eq!(a.poll().await.unwrap(), 1);
+    assert_eq!(a.snapshot().unwrap().requests[0].mailbox_id, bid);
+    a.accept_contact_request(&bid).unwrap();
+    let restored = a.snapshot().unwrap();
+    assert_eq!(restored.contacts[0].mailbox_id, bid);
+    assert!(!restored.contacts[0].verified);
+}

@@ -16,6 +16,7 @@ type Props = {
   query: string;
   onSelectView: (view: InboxView) => void;
   onSearch: (value: string) => void;
+  onContactTools: (peer: string) => void;
   onOpenChat: (peer: string) => void;
   avatar: string;
   onDevice: () => void;
@@ -26,7 +27,7 @@ type Props = {
 };
 
 export function InboxSidebar({
-  directory, busy, onAddMember, snapshot, peer, view, query, onSelectView, onSearch, onOpenChat, avatar, onDevice, onPlugins, onAdd, onRequest, remarks,
+  directory, busy, onAddMember, snapshot, peer, view, query, onSelectView, onSearch, onOpenChat, onContactTools, avatar, onDevice, onPlugins, onAdd, onRequest, remarks,
 }: Props) {
   const isContacts = view === "contacts";
   const title = isContacts ? "联系人" : "消息";
@@ -108,7 +109,8 @@ export function InboxSidebar({
           const status = contact.verified ? "已核验设备" : "待核验设备";
           const detail = isContacts ? status : contact.last || "暂无消息";
           return <button type="button" className={`contact-item${selected ? " active" : ""}`}
-            aria-current={selected ? "true" : undefined} key={contact.mailboxId} onClick={() => onOpenChat(contact.mailboxId)}>
+            aria-current={selected ? "true" : undefined} key={contact.mailboxId} onClick={() => onOpenChat(contact.mailboxId)}
+            onContextMenu={e => { e.preventDefault(); onContactTools(contact.mailboxId); }}>
             <span className={`avatar ${avatarTone(contact.mailboxId)}`} aria-hidden="true">{initial(name)}</span>
             <span className="contact-lines">
               <strong>{name}</strong>

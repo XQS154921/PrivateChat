@@ -226,33 +226,16 @@ impl Client {
         )?;
         let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
         match version {
-            0 => {
-                db.execute_batch("BEGIN IMMEDIATE")?;
-                let migration = (|| -> rusqlite::Result<()> {
-                    db.execute_batch(include_str!("schema.sql"))?;
-                    db.pragma_update(None, "user_version", 2)?;
-                    db.execute_batch("COMMIT")?;
-                    Ok(())
-                })();
-                if let Err(error) = migration {
-                    let _ = db.execute_batch("ROLLBACK");
-                    return Err(error.into());
-                }
+            0..=2 => {
+                let tx = db.unchecked_transaction()?;
+                tx.execute_batch(include_str!("schema.sql"))?;
+                tx.execute_batch(
+                    "ALTER TABLE contacts ADD COLUMN removed INTEGER NOT NULL DEFAULT 0",
+                )?;
+                tx.pragma_update(None, "user_version", 3)?;
+                tx.commit()?;
             }
-            1 => {
-                db.execute_batch("BEGIN IMMEDIATE")?;
-                let migration = (|| -> rusqlite::Result<()> {
-                    db.execute_batch(include_str!("schema.sql"))?;
-                    db.pragma_update(None, "user_version", 2)?;
-                    db.execute_batch("COMMIT")?;
-                    Ok(())
-                })();
-                if let Err(error) = migration {
-                    let _ = db.execute_batch("ROLLBACK");
-                    return Err(error.into());
-                }
-            }
-            2 => (),
+            3 => (),
             _ => return Err(Error::Input("客户端数据库版本较新，请更新本机应用")),
         }
         db.execute_batch(
@@ -420,15 +403,67 @@ impl Client {
             nickname
         })?;
         let id = card.address.id.to_string();
-        let changed=self.db()?.execute("INSERT INTO contacts(peer,label,public) VALUES(?,?,?) ON CONFLICT(peer) DO UPDATE SET label=excluded.label WHERE contacts.public=excluded.public",params![id,label,card.address.public_key.as_slice()])?;
+        let db = self.db()?;
+        let changed=db.execute("INSERT INTO contacts(peer,label,public) VALUES(?,?,?) ON CONFLICT(peer) DO UPDATE SET label=excluded.label,removed=0 WHERE contacts.public=excluded.public",params![id,label,card.address.public_key.as_slice()])?;
         if changed == 0 {
             return Err(Error::Input("该信箱的公钥发生变化，已拒绝覆盖原身份"));
         }
-        self.db()?.execute(
+        db.execute(
             "INSERT INTO contact_requests(peer,label,public,direction,created_at) VALUES(?,?,?,'out',?) ON CONFLICT(peer) DO UPDATE SET label=excluded.label,public=excluded.public,direction='out',created_at=excluded.created_at",
             params![id, me.display_name()?, card.address.public_key.as_slice(), now()],
         )?;
         Ok(id)
+    }
+    pub fn remove_contact(&self, peer: &str) -> Result<()> {
+        let mut db = self.db()?;
+        let tx = db.transaction()?;
+        let active = self.transfers.lock().map_err(|_| Error::Interrupted)?;
+        for id in active.keys() {
+            if tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM messages WHERE peer=? AND file=?)",
+                params![peer, id],
+                |r| r.get::<_, bool>(0),
+            )? {
+                return Err(Error::Input("请先暂停与该联系人的文件传输，再删除联系人"));
+            }
+        }
+        // Keep the pinned identity and delivered history. Re-adding requires verification.
+        let changed = tx.execute(
+            "UPDATE contacts SET removed=1,verified=0 WHERE peer=? AND removed=0",
+            [peer],
+        )?;
+        if changed == 0 {
+            return Err(Error::Input("该联系人已删除或不存在"));
+        }
+        tx.execute("DELETE FROM contact_requests WHERE peer=?", [peer])?;
+        tx.execute("UPDATE pending SET packet=NULL WHERE peer=?", [peer])?;
+        tx.execute(
+            "UPDATE messages SET unread=0 WHERE peer=? AND unread=1",
+            [peer],
+        )?;
+        let queued = {
+            let mut q = tx.prepare("SELECT file FROM messages WHERE peer=? AND mine=1 AND state='queued' AND file IS NOT NULL")?;
+            let rows = q.query_map([peer], |r| r.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        tx.execute(
+            "DELETE FROM messages WHERE peer=? AND mine=1 AND state='queued'",
+            [peer],
+        )?;
+        let mut unused = Vec::new();
+        for id in queued {
+            if tx.execute("DELETE FROM files WHERE id=? AND outgoing=1 AND NOT EXISTS(SELECT 1 FROM messages WHERE file=?)", params![id,id])? > 0 {
+                unused.push(id);
+            }
+        }
+        tx.commit()?;
+        drop(active);
+        drop(db);
+        for id in unused {
+            let _ = std::fs::remove_file(self.path(&id, "out"));
+            let _ = std::fs::remove_file(self.path(&id, "preview.jpg"));
+        }
+        Ok(())
     }
     pub fn accept_contact_request(&self, peer: &str) -> Result<()> {
         let db = self.db()?;
@@ -440,10 +475,13 @@ impl Client {
             )
             .optional()?
             .ok_or(Error::Input("该好友申请不存在或已处理"))?;
-        db.execute(
-            "INSERT INTO contacts(peer,label,public,verified) VALUES(?,?,?,0) ON CONFLICT(peer) DO NOTHING",
+        let changed = db.execute(
+            "INSERT INTO contacts(peer,label,public,verified) VALUES(?,?,?,0) ON CONFLICT(peer) DO UPDATE SET removed=0,label=excluded.label WHERE contacts.removed=1 AND contacts.public=excluded.public",
             params![peer, label, public],
         )?;
+        if changed == 0 {
+            return Err(Error::Input("联系人已存在或该信箱的公钥发生变化"));
+        }
         db.execute("DELETE FROM contact_requests WHERE peer=?", [peer])?;
         Ok(())
     }
@@ -455,7 +493,7 @@ impl Client {
     fn address(db: &Connection, peer: &str, verified: bool) -> Result<Address> {
         let public_key = db
             .query_row(
-                "SELECT public FROM contacts WHERE peer=? AND (verified OR NOT ?)",
+                "SELECT public FROM contacts WHERE peer=? AND removed=0 AND (verified OR NOT ?)",
                 params![peer, verified],
                 |r| r.get(0),
             )
@@ -479,7 +517,7 @@ impl Client {
             return Ok(Snapshot::default());
         };
         let db = self.db()?;
-        let mut stmt=db.prepare("SELECT c.peer,c.label,c.verified,substr(m.body,1,70),m.at,(SELECT COUNT(*) FROM messages u WHERE u.peer=c.peer AND u.unread=1) FROM contacts c LEFT JOIN messages m ON m.rowid=(SELECT max(rowid) FROM messages t WHERE t.peer=c.peer AND t.state<>'hidden') ORDER BY m.rowid DESC,c.rowid DESC")?;
+        let mut stmt=db.prepare("SELECT c.peer,c.label,c.verified,substr(m.body,1,70),m.at,(SELECT COUNT(*) FROM messages u WHERE u.peer=c.peer AND u.unread=1) FROM contacts c LEFT JOIN messages m ON m.rowid=(SELECT max(rowid) FROM messages t WHERE t.peer=c.peer AND t.state<>'hidden') WHERE c.removed=0 ORDER BY m.rowid DESC,c.rowid DESC")?;
         let mut rows = stmt.query([])?;
         let mut contacts = Vec::new();
         while let Some(r) = rows.next()? {

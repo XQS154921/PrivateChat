@@ -168,6 +168,7 @@ impl Client {
                 params![id, serde_json::to_vec(&desc)?, now() + 7 * 86400],
             )?;
             for peer in peers {
+                Self::address(&tx, peer, true)?;
                 tx.execute("INSERT INTO messages(peer,mid,mine,body,at,state,file,expires) VALUES(?,?,1,?,?,'queued',?,?)",params![peer,Uuid::new_v4().to_string(),desc.name,now(),id,now()+7*86400])?;
             }
             tx.commit()?;

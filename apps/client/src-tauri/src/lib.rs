@@ -156,6 +156,10 @@ async fn add_contact(runtime: Runtime<'_>, invite: String, nickname: String) -> 
     runtime.add_contact(&invite, &nickname).map_err(explain)
 }
 #[tauri::command]
+async fn remove_contact(runtime: Runtime<'_>, peer: String) -> Reply<()> {
+    runtime.remove_contact(&peer).map_err(explain)
+}
+#[tauri::command]
 async fn accept_contact_request(runtime: Runtime<'_>, peer: String) -> Reply<()> {
     runtime.accept_contact_request(&peer).map_err(explain)
 }
@@ -283,6 +287,59 @@ struct PickedAttachment {
 
 impl Resource for PickedAttachment {}
 
+#[cfg(target_os = "android")]
+async fn document_names(webview: &Webview, paths: &[FilePath]) -> Option<Vec<String>> {
+    use jni::objects::{JString, JValue};
+    if paths.is_empty() {
+        return None;
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    webview
+        .with_webview(move |view| {
+            view.jni_handle().exec(move |env, activity, _| {
+                let context = env
+                    .get_java_vm()
+                    .and_then(|vm| Ok((vm, env.new_global_ref(activity)?)));
+                let _ = tx.send(context.ok());
+            });
+        })
+        .ok()?;
+    let (vm, activity) = tokio::time::timeout(std::time::Duration::from_secs(3), rx)
+        .await
+        .ok()?
+        .ok()??;
+    let uris: Vec<_> = paths.iter().map(ToString::to_string).collect();
+    // DocumentsProvider may query cloud storage. Keep it off the Android UI thread.
+    tokio::task::spawn_blocking(move || {
+        let mut env = vm.attach_current_thread().ok()?;
+        Some(
+            uris.iter()
+                .map(|uri| {
+                    let result: jni::errors::Result<String> = env.with_local_frame(8, |env| {
+                        let arg = env.new_string(uri)?;
+                        let value = env
+                            .call_method(
+                                activity.as_obj(),
+                                "documentName",
+                                "(Ljava/lang/String;)Ljava/lang/String;",
+                                &[JValue::Object(&arg)],
+                            )?
+                            .l()?;
+                        let name: String = env.get_string(&JString::from(value))?.into();
+                        Ok(name)
+                    });
+                    if result.is_err() {
+                        let _ = env.exception_clear();
+                    }
+                    result.unwrap_or_default()
+                })
+                .collect(),
+        )
+    })
+    .await
+    .ok()?
+}
+
 #[tauri::command]
 async fn choose_attachments(
     app: AppHandle,
@@ -300,6 +357,8 @@ async fn choose_attachments(
     .await
     .map_err(|_| "文件选择中断")?;
 
+    #[cfg(target_os = "android")]
+    let names = document_names(&webview, &paths).await.unwrap_or_default();
     let mut resources = webview.resources_table();
     let mut known: HashSet<_> = selected
         .into_iter()
@@ -308,9 +367,25 @@ async fn choose_attachments(
         .collect();
     Ok(paths
         .into_iter()
-        .filter(|path| known.insert(path.to_string()))
-        .map(|path| {
+        .enumerate()
+        .filter(|(_, path)| known.insert(path.to_string()))
+        .map(|(_index, path)| {
             let name = picked_name(&path, image);
+            #[cfg(target_os = "android")]
+            let name = names
+                .get(_index)
+                .filter(|n| {
+                    !n.trim_matches([' ', '.']).is_empty()
+                        && n.len() <= 240
+                        && !n.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+                        && !n.chars().any(|c| {
+                            c.is_control()
+                                || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+                        })
+                        && !n.chars().all(|c| c.is_ascii_digit())
+                })
+                .cloned()
+                .unwrap_or(name);
             let id = resources.add(PickedAttachment {
                 path,
                 name: name.clone(),
@@ -363,6 +438,45 @@ async fn stage_attachment(
     result
 }
 
+// Some Android providers expose only a document ID. Keep file mode lossless,
+// including for streams that cannot be rewound and for files shorter than 12 bytes.
+fn file_source(mut file: impl Read, name: &str) -> Reply<(String, impl Read)> {
+    let mut header = Vec::with_capacity(12);
+    file.by_ref()
+        .take(12)
+        .read_to_end(&mut header)
+        .map_err(|_| "无法读取文件头")?;
+    let extension = match image_format(&header) {
+        Some("jpeg") => Some("jpg"),
+        Some(ext) => Some(ext),
+        None if header.starts_with(b"BM") && header.len() == 12 => Some("bmp"),
+        None if header.starts_with(b"II*\0") || header.starts_with(b"MM\0*") => Some("tiff"),
+        None if header.get(4..8) == Some(b"ftyp") => match header.get(8..12) {
+            Some(b"heic" | b"heix" | b"hevc" | b"hevx") => Some("heic"),
+            Some(b"avif" | b"avis") => Some("avif"),
+            _ => None,
+        },
+        _ => None,
+    };
+    let path = std::path::Path::new(name);
+    let missing = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_none_or(|ext| ext.is_empty() || ext.eq_ignore_ascii_case("bin"));
+    let filename = match extension {
+        Some(ext) if missing => {
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty() && *s != "附件" && s.len() <= 235)
+                .unwrap_or("图片");
+            format!("{stem}.{ext}")
+        }
+        _ => name.to_owned(),
+    };
+    Ok((filename, std::io::Cursor::new(header).chain(file)))
+}
+
 fn prepare_attachment(
     app: &AppHandle,
     client: &Client,
@@ -378,8 +492,9 @@ fn prepare_attachment(
     let size = file.metadata().map_err(|_| "无法读取文件信息")?.len();
 
     if !selected.image {
+        let (name, source) = file_source(file, &selected.name)?;
         return client
-            .stage(peers, file, size, selected.name.clone(), false)
+            .stage(peers, source, size, name, false)
             .map_err(explain);
     }
 
@@ -505,15 +620,24 @@ async fn export_chat(
 async fn export_file(app: AppHandle, runtime: Runtime<'_>, id: String) -> Reply<bool> {
     let saved = runtime.saved_file(&id).map_err(explain)?;
     tokio::task::spawn_blocking(move || {
-        let Some(target) = app
-            .dialog()
-            .file()
-            .set_file_name(saved.name)
-            .blocking_save_file()
-        else {
+        let source = File::open(saved.path).map_err(|_| "本地附件不存在")?;
+        let (name, mut source) = file_source(source, &saved.name)?;
+        let dialog = app.dialog().file();
+        #[cfg(target_os = "android")]
+        let dialog = match std::path::Path::new(&name)
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some(
+                ext @ ("jpg" | "jpeg" | "png" | "gif" | "webp" | "heic" | "avif" | "bmp" | "tiff"),
+            ) => dialog.add_filter("图片", &[ext]),
+            _ => dialog,
+        };
+        let Some(target) = dialog.set_file_name(name).blocking_save_file() else {
             return Ok(false);
         };
-        let mut source = File::open(saved.path).map_err(|_| "本地附件不存在")?;
         let mut options = OpenOptions::new();
         options.write(true).create(true).truncate(true);
         let mut output = app
@@ -582,6 +706,7 @@ pub fn run() {
             hide_text,
             make_invite,
             add_contact,
+            remove_contact,
             accept_contact_request,
             reject_contact_request,
             verify,
@@ -616,6 +741,28 @@ mod tests {
         assert_eq!(image_format(b"<svg onload=...>"), None);
         assert_eq!(image_format(b"RIFF\x00\x00\x00\x00WEBP"), Some("webp"));
         assert_eq!(image_format(b"\x89PNG\r\n\x1a\n"), Some("png"));
+    }
+    #[test]
+    fn file_mode_preserves_original_bytes_and_recovers_missing_image_extension() {
+        let uri = FilePath::Url("content://media/document/image%3A312".parse().unwrap());
+        let fallback = picked_name(&uri, false);
+        for (bytes, expected) in [
+            (&b"\x89PNG\r\n\x1a\n123456789"[..], "图片.png"),
+            (&b"\xff\xd8\xfforiginal"[..], "图片.jpg"),
+            (&b"RIFF1234WEBPdata"[..], "图片.webp"),
+            (&b"GIF89a123456"[..], "图片.gif"),
+            (&b"short"[..], "附件.bin"),
+        ] {
+            let (name, mut input) = file_source(bytes, &fallback).unwrap();
+            assert_eq!(name, expected);
+            let mut original = Vec::new();
+            input.read_to_end(&mut original).unwrap();
+            assert_eq!(original, bytes);
+        }
+        assert_eq!(
+            file_source(&b"\xff\xd8\xff"[..], "原图.JPEG").unwrap().0,
+            "原图.JPEG"
+        );
     }
     #[test]
     fn android_document_names_use_only_last_segment() {

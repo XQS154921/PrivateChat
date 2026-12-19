@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.annotation.Keep
 import androidx.activity.enableEdgeToEdge
@@ -14,6 +15,18 @@ class MainActivity : TauriActivity() {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     InboxAlerts.prepare(this)
+  }
+
+  @Keep
+  fun documentName(value: String): String {
+    val uri = Uri.parse(value)
+    if (uri.scheme != "content") return ""
+    return runCatching {
+      contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+        val index = it.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+        if (index >= 0 && it.moveToFirst()) it.getString(index) else null
+      }
+    }.getOrNull().orEmpty()
   }
 
   @Keep
