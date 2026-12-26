@@ -74,6 +74,7 @@ export function useInboxPolling(
       timer = window.setTimeout(tick, delay);
     }
     function wake() {
+      void refresh().catch(failed);
       clearTimeout(timer);
       delay = ACTIVE_DELAY;
       void tick();
@@ -87,7 +88,7 @@ export function useInboxPolling(
       window.removeEventListener("focus", wake);
       window.removeEventListener("online", wake);
     };
-  }, [configured, visible, poll]);
+  }, [configured, visible, poll, refresh, failed]);
 
   async function refreshInbox() {
     if (preview || refreshing) return;

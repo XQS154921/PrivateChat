@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
-import { Check, ChevronDown, KeyRound } from "lucide-react";
+import { Check, ChevronDown } from "lucide-react";
 import { AttachmentCard, type Action } from "./AttachmentCard";
 import { avatarTone, initial } from "./avatar";
 import { call, clock, day, preview, type Contact, type FileView, type Message } from "./api";
@@ -20,9 +20,8 @@ type Props = {
   demoMessages: Message[];
   working: string[];
   sending: number[];
-  act: (action: Action, file: FileView) => Promise<void>;
+  act: (action: Action, file: FileView, gallery?: Message[]) => Promise<void>;
   retry: (seq: number) => Promise<void>;
-  verify: () => void;
   refreshUnread: () => Promise<void>;
   failed: (error: unknown) => void;
 };
@@ -33,7 +32,7 @@ const atBottom = (node: HTMLElement) =>
 
 export function Conversation({
   active, remark, localName, avatar, revision, foreground, jump, demoMessages, working, sending, act, retry,
-  textControls, verify, refreshUnread, failed,
+  textControls, refreshUnread, failed,
 }: Props) {
   const peer = active.mailboxId;
   const peerName = remark || active.displayName;
@@ -144,8 +143,7 @@ export function Conversation({
         <div className={`large-avatar ${avatarTone(peer)}`} aria-hidden="true">{initial(peerName)}</div>
         <h2>{peerName}</h2>
         {remark && <p className="conversation-original">原名：{active.displayName}</p>}
-        <p>{active.verified ? "设备身份已核验，发一条消息吧。" : "双方都需要添加对方的地址卡并核验。"}</p>
-        {!preview && <button className="text-button" onClick={verify}><KeyRound size={16} aria-hidden="true"/>查看安全码</button>}
+        <p>双方添加好友后，就可以发送加密消息了。</p>
       </div> : <div className="message-stack" ref={stack}>
         {history.hasOlder && <button className="older" disabled={loadingOlder} onClick={() => void older()}>
           {loadingOlder ? "正在加载…" : "查看更早的消息"}
@@ -159,7 +157,7 @@ export function Conversation({
             <span className={`avatar message-avatar ${message.mine ? "avatar-self" : avatarTone(peer)}`}
               aria-hidden="true">{message.mine && avatar ? <img src={avatar} alt=""/> : initial(message.mine ? localName : peerName)}</span>
             <div className={`bubble-wrap ${message.mine ? "own-bubble-wrap" : ""}`}>
-              {message.file ? <div className="message-bubble"><AttachmentCard message={message} act={act} working={working.includes(message.file.id)}/></div> : actions.textBubble(message)}
+              {message.file ? <div className="message-bubble"><AttachmentCard gallery={messages} message={message} act={act} working={working.includes(message.file.id)}/></div> : actions.textBubble(message)}
               <div className="message-time">
                 {clock(message.at)}
                 {message.mine && !message.file && (
@@ -176,8 +174,8 @@ export function Conversation({
       </div>}
     </section>
     {actions.sheet}
-    {!atLatest && active.unread > 0 && <div className="jump-to-latest">
-      <button className="older" onClick={jumpToLatest}><ChevronDown size={15}/>{active.unread} 条未读消息</button>
+    {!atLatest && <div className="jump-to-latest">
+      <button className="older" onClick={jumpToLatest}><ChevronDown size={15}/>{active.unread ? active.unread + " 条未读消息" : "回到最新消息"}</button>
     </div>}
   </>;
 }

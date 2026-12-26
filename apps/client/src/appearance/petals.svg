@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="280" fill="white">
+<defs><path id="s" d="M0 10 Q-12 1-4-8 L0-6 2-10 Q12 0 0 10"/></defs>
+<use href="#s" transform="translate(119 218) rotate(173) scale(0.48)" opacity="0.75"/>
+<use href="#s" transform="translate(115 187) rotate(309) scale(0.51)" opacity="0.59"/>
+<use href="#s" transform="translate(65 247) rotate(254) scale(0.93)" opacity="0.61"/>
+<use href="#s" transform="translate(136 267) rotate(98) scale(0.60)" opacity="0.69"/>
+<use href="#s" transform="translate(209 238) rotate(35) scale(0.92)" opacity="0.82"/>
+<use href="#s" transform="translate(248 123) rotate(184) scale(0.76)" opacity="0.99"/>
+<use href="#s" transform="translate(105 17) rotate(176) scale(0.67)" opacity="0.54"/>
+<use href="#s" transform="translate(49 52) rotate(253) scale(0.95)" opacity="0.98"/>
+<use href="#s" transform="translate(79 150) rotate(285) scale(0.61)" opacity="0.94"/>
+<use href="#s" transform="translate(237 99) rotate(252) scale(0.96)" opacity="0.71"/>
+<use href="#s" transform="translate(224 205) rotate(60) scale(0.97)" opacity="0.90"/>
+<use href="#s" transform="translate(173 152) rotate(227) scale(0.70)" opacity="0.54"/>
+<use href="#s" transform="translate(122 235) rotate(26) scale(0.93)" opacity="0.71"/>
+</svg>

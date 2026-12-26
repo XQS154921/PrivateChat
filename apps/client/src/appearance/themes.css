@@ -1,0 +1,112 @@
+.theme-line { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px; }
+.theme-line label { display:flex; align-items:center; gap:5px; font-size:.8rem; color:var(--muted); }
+.theme-line input { accent-color:var(--accent); }
+.theme-grid {
+  display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:10px 6px;
+  padding:5px 4px; margin:6px 0 0; max-height:172px; overflow:auto;
+}
+.theme-grid button {
+  background:none; border:0; padding:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis;
+  font-size:.75rem; color:var(--muted);
+}
+.theme-grid button span {
+  display:grid; place-items:center; height:46px; margin:4px 1px 7px;
+  border-radius:12px; color:white; background:var(--paper-orbit);
+}
+.theme-grid svg { background:#142648a8; border-radius:50%; padding:2px; }
+.theme-grid button[aria-pressed=true] { color:var(--accent); font-weight:600; }
+.theme-grid button[aria-pressed=true] span { outline:2px solid var(--accent); outline-offset:2px; }
+.theme-editor textarea {
+  display:block; width:100%; height:165px; margin:8px 0; resize:vertical; padding:10px;
+  color:var(--ink); border:1px solid var(--line); border-radius:10px; background:var(--canvas);
+  font:13px/1.5 Consolas,monospace;
+}
+.theme-editor a, .themes [role=status] { color:var(--accent); }
+.themes small { line-height:1.6; }
+.motion-note { display:none; }
+
+/* Isolate the animated layers from text, controls and scrollable history. */
+:root[data-effect]:not([data-effect=""]) {
+  --accent: var(--tone-ink);
+  --on-accent:white;
+  --ribbon:linear-gradient(112deg,var(--tone-ink),var(--tone-end));
+  --sky:color-mix(in srgb,var(--tone-a) 16%,var(--surface));
+  --wallpaper:radial-gradient(ellipse at 90% 10%,color-mix(in srgb,var(--tone-b) 40%,transparent),transparent 66%),
+    radial-gradient(ellipse at 10% 90%,color-mix(in srgb,var(--tone-c) 40%,transparent),transparent 70%),var(--sky);
+}
+:root[data-theme=dark][data-effect]:not([data-effect=""]) {
+  --accent:color-mix(in srgb,var(--tone-b) 41%,white);
+  --on-accent:#111823;
+  --sky:color-mix(in srgb,var(--tone-a) 18%,#080d20);
+}
+:root:where([data-effect]:not([data-effect=""])) :is(.main-panel,.appearance-preview) {
+  isolation:isolate; position:relative; overflow:clip; background:var(--wallpaper);
+}
+:root[data-effect]:not([data-effect=""]) .conversation-body { background:transparent; }
+:root[data-effect]:not([data-effect=""]) :is(.rail-brand,.send-button:not(:disabled)) {
+  background:var(--ribbon); color:white;
+}
+:root[data-bubble=""][data-effect]:not([data-effect=""]) :is(.mine .text-bubble,.appearance-preview .mine .message-bubble) {
+  background:var(--ribbon); color:white;
+}
+:root[data-effect]:not([data-effect=""]) .message-time {
+  border-radius:10px; background:color-mix(in srgb,var(--surface) 80%,transparent); padding:1px 6px;
+}
+:root:where([data-effect]:not([data-effect=""])) :is(.main-panel,.appearance-preview)::before,
+:root:where([data-effect]:not([data-effect=""])) :is(.main-panel,.appearance-preview)::after {
+  content:""; position:absolute; z-index:-1; inset:0; pointer-events:none;
+  animation-duration:var(--cycle); animation-iteration-count:infinite; animation-timing-function:linear;
+}
+:root[data-effect=aurora] :is(.main-panel,.appearance-preview)::before {
+  background:repeating-linear-gradient(116deg,transparent 5%,var(--tone-a) 27%,var(--tone-b) 36%,transparent 49%);
+  opacity:.46; scale:1.9; animation-name:shimmer; animation-direction:alternate;
+}
+:root[data-effect=aurora] :is(.main-panel,.appearance-preview)::after {
+  background:radial-gradient(ellipse at 54% 50%,var(--tone-c),transparent 61%);
+  opacity:.65; animation-name:glow; animation-direction:alternate;
+}
+@keyframes shimmer { from {transform:translateX(-9%) skewX(-10deg)} to {transform:translateX(9%) skewX(12deg)} }
+@keyframes glow { from {transform:translate(-37%,24%)} to {transform:translate(40%,-28%)} }
+
+:root[data-effect=stars] :is(.main-panel,.appearance-preview) {
+  background:radial-gradient(ellipse at 13% 14%,color-mix(in srgb,var(--tone-a) 62%,#090c28),transparent 63%),
+    radial-gradient(ellipse at 84% 82%,color-mix(in srgb,var(--tone-c) 56%,#0a153d),transparent 70%),#09132d;
+}
+:root[data-effect=stars] :is(.main-panel,.appearance-preview)::before {
+  background:url("./stars.svg"); animation-name:orbit-drift;
+}
+:root[data-effect=stars] :is(.main-panel,.appearance-preview)::after {
+  background:linear-gradient(154deg,transparent 38%,var(--tone-b) 50%,transparent 58%);
+  mask-image:radial-gradient(ellipse,black 12%,transparent 69%);
+  opacity:.45; scale:1.6; animation-name:glow; animation-direction:alternate;
+}
+@keyframes orbit-drift { to {background-position:320px -240px} }
+
+:root[data-effect=petals] :is(.main-panel,.appearance-preview)::before,
+:root[data-effect=petals] :is(.main-panel,.appearance-preview)::after {
+  mask:url("./petals.svg") 0 0 / 300px 280px repeat;
+  background:linear-gradient(40deg,var(--tone-a),var(--tone-c)); opacity:.56; animation-name:fall;
+}
+:root[data-effect=petals] :is(.main-panel,.appearance-preview)::after {
+  opacity:.78; background:white; animation-delay:calc(var(--cycle) * -.36); animation-direction:normal;
+  mask-size:150px 140px;
+}
+@keyframes fall { from {mask-position:0 0} 50% {mask-position:46px 140px} to {mask-position:0 280px} }
+
+:root[data-effect=tide] :is(.main-panel,.appearance-preview)::before,
+:root[data-effect=tide] :is(.main-panel,.appearance-preview)::after {
+  background:linear-gradient(165deg,var(--tone-b),var(--tone-a));
+  border-radius:46% 54% 0 0; height:115%; width:180%; top:45%; left:-40%; opacity:.48;
+  animation-name:swell; animation-direction:alternate; animation-timing-function:ease-in-out;
+}
+:root[data-effect=tide] :is(.main-panel,.appearance-preview)::after {
+  background:linear-gradient(25deg,var(--tone-a),var(--tone-c)); top:63%; animation-direction:alternate-reverse;
+}
+@keyframes swell { from {transform:translate(-9%,3%) rotate(-12deg)} to {transform:translate(9%,-8%) rotate(11deg)} }
+
+:root[data-motion=off] :is(.main-panel,.appearance-preview)::before,
+:root[data-motion=off] :is(.main-panel,.appearance-preview)::after { animation:none!important; }
+@media (prefers-reduced-motion:reduce) {
+  .motion-note { display:block; color:var(--muted); }
+  :is(.main-panel,.appearance-preview)::before, :is(.main-panel,.appearance-preview)::after { animation:none!important; }
+}

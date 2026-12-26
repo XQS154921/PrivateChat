@@ -36,7 +36,23 @@ class MainActivity : TauriActivity() {
   fun incoming() = InboxAlerts.incoming(this)
 
   @Keep
+  fun manageStartup() {
+    val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+    if (Build.MANUFACTURER.equals("HUAWEI", true)) {
+      val startup = Intent().setClassName("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity")
+      if (runCatching { startActivity(startup) }.isSuccess) return
+    }
+    startActivity(fallback)
+  }
+
+  @Keep
   fun backgroundMessages(mode: Int): Boolean {
+    if (mode == 2) {
+      if (!InboxAlerts.backgroundEnabled(this) || !getSystemService(NotificationManager::class.java).areNotificationsEnabled()) return false
+      InboxAlerts.enableSound(this)
+      androidx.core.content.ContextCompat.startForegroundService(this, Intent(this, MessageService::class.java).putExtra("testReminder", true))
+      return true
+    }
     if (mode >= 0) InboxAlerts.background(this, mode == 1)
     return InboxAlerts.backgroundEnabled(this)
   }
@@ -46,13 +62,13 @@ class MainActivity : TauriActivity() {
     val manager = getSystemService(NotificationManager::class.java)
     val enabled = manager.areNotificationsEnabled()
     val blocked = Build.VERSION.SDK_INT >= 26 &&
-      (manager.getNotificationChannel(InboxAlerts.CHANNEL)?.importance ?: 0) < NotificationManager.IMPORTANCE_HIGH
+      (manager.getNotificationChannel(InboxAlerts.channelId(this))?.importance ?: 0) < NotificationManager.IMPORTANCE_HIGH
     if (openSettings) {
       val intent = when {
         Build.VERSION.SDK_INT < 26 -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
         enabled -> Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
           .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
-          .putExtra(Settings.EXTRA_CHANNEL_ID, InboxAlerts.CHANNEL)
+          .putExtra(Settings.EXTRA_CHANNEL_ID, InboxAlerts.channelId(this))
         else -> Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
       }
       startActivity(intent)

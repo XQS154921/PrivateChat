@@ -31,6 +31,16 @@ private fun Service.showStatus(id: Int, text: String): Boolean = runCatching {
 }.isSuccess
 
 class MessageService : Service() {
+    override fun onDestroy() {
+        InboxAlerts.stopLoop()
+        super.onDestroy()
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        InboxAlerts.taskRemoved(this)
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onBind(intent: Intent?) = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -40,6 +50,7 @@ class MessageService : Service() {
             return START_NOT_STICKY
         }
         InboxAlerts.ensureLoop(this)
+        if (intent?.getBooleanExtra("testReminder", false) == true) InboxAlerts.testLater(this)
         return START_STICKY
     }
 }

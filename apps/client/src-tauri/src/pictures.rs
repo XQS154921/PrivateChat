@@ -33,6 +33,22 @@ fn scaled(bytes: &[u8], edge: u32) -> Reply<Vec<u8>> {
     Ok(out)
 }
 
+// Reuse the sender's bounded preview so the original is only decoded once.
+fn inline_thumbnail(preview: &[u8]) -> Option<Vec<u8>> {
+    let image = image::load_from_memory_with_format(preview, image::ImageFormat::Jpeg).ok()?;
+    for edge in [320, 192, 96] {
+        let mut jpeg = Vec::new();
+        let small = image.thumbnail(edge.min(image.width()), edge.min(image.height()));
+        JpegEncoder::new_with_quality(&mut jpeg, 68)
+            .encode_image(&small.to_rgb8())
+            .ok()?;
+        if jpeg.len() <= 12 * 1024 {
+            return Some(jpeg);
+        }
+    }
+    None
+}
+
 pub(super) fn stage_image(
     client: &Client,
     peers: &[String],
@@ -50,11 +66,20 @@ pub(super) fn stage_image(
         .take(size + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| "无法读取图片")?;
+    let preview = scaled(&bytes, 1600).ok();
+    let thumbnail = preview.as_deref().and_then(inline_thumbnail);
     let id = client
-        .stage(peers, Cursor::new(&bytes), size, name, true)
+        .stage_with_thumbnail(
+            peers,
+            Cursor::new(&bytes),
+            size,
+            name,
+            true,
+            thumbnail.as_deref(),
+        )
         .map_err(explain)?;
     // The encrypted upload spool is removed after delivery. Keep only a local reduced preview.
-    if let (Ok(path), Ok(data)) = (client.outgoing_preview(&id), scaled(&bytes, 1600)) {
+    if let (Ok(path), Some(data)) = (client.outgoing_preview(&id), preview) {
         let _ = std::fs::write(path, data);
     }
     Ok(id)
@@ -109,12 +134,19 @@ pub async fn preview_selection(
 
 #[tauri::command]
 pub async fn preview_image(runtime: Runtime<'_>, id: String, thumbnail: bool) -> Reply<String> {
-    let client = runtime.inner().clone();
+    let client = runtime.current();
     tokio::task::spawn_blocking(move || {
         let path = match client.saved_file(&id) {
             Ok(file) if file.image => file.path,
             Ok(_) => return Err("所选文件不是图片".into()),
-            Err(_) => client.outgoing_preview(&id).map_err(explain)?,
+            Err(_) => {
+                if let Some(bytes) = client.incoming_thumbnail(&id).map_err(explain)? {
+                    // Decode peer input with the same limits as a full image, never pass arbitrary bytes to the WebView.
+                    let jpeg = scaled(&bytes, 320)?;
+                    return Ok(format!("data:image/jpeg;base64,{}", STANDARD.encode(jpeg)));
+                }
+                client.outgoing_preview(&id).map_err(explain)?
+            }
         };
         render(
             File::open(path).map_err(|_| "本机没有此图片的预览")?,
@@ -134,6 +166,9 @@ mod tests {
         JpegEncoder::new(&mut bytes)
             .encode_image(&image::RgbImage::new(720, 360))
             .unwrap();
+        let inline = inline_thumbnail(&bytes).unwrap();
+        assert!(inline.len() <= 12 * 1024);
+        assert_eq!(image::load_from_memory(&inline).unwrap().width(), 320);
         let small = scaled(&bytes, 360).unwrap();
         let decoded = image::load_from_memory(&small).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (360, 180));

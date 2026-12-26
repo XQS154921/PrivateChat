@@ -1,5 +1,6 @@
 use super::{messages::Content, *};
 use crate::{crypto::Attachment, FILE_CHUNK_BYTES};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use futures_util::{stream, StreamExt};
 use std::{
     fs::{self, File},
@@ -15,6 +16,7 @@ pub struct FileView {
     pub id: String,
     pub size: u64,
     pub image: bool,
+    pub thumbnail: bool,
     pub state: String,
     pub progress: u64,
     pub active: bool,
@@ -124,6 +126,9 @@ impl Client {
             id,
             size: task.descriptor.size,
             image: task.descriptor.image,
+            thumbnail: task.descriptor.image
+                && task.descriptor.thumbnail.is_some()
+                && matches!(state.as_str(), "offered" | "partial"),
             state,
             progress: task
                 .progress
@@ -145,6 +150,18 @@ impl Client {
         name: String,
         image: bool,
     ) -> Result<String> {
+        self.stage_with_thumbnail(peers, source, size, name, image, None)
+    }
+
+    pub fn stage_with_thumbnail(
+        &self,
+        peers: &[String],
+        source: impl std::io::Read,
+        size: u64,
+        name: String,
+        image: bool,
+        thumbnail: Option<&[u8]>,
+    ) -> Result<String> {
         let unique: std::collections::HashSet<_> = peers.iter().collect();
         if unique.len() != peers.len() || !(1..=1000).contains(&peers.len()) {
             return Err(RelayError::InvalidRecipients.into());
@@ -152,14 +169,17 @@ impl Client {
         {
             let db = self.db()?;
             for peer in peers {
-                Self::address(&db, peer, true)?;
+                Self::address(&db, peer)?;
             }
         }
         let id = Uuid::new_v4().to_string();
         let path = self.path(&id, "out");
         let spool = File::create_new(&path)?;
         let result = (|| -> Result<()> {
-            let desc = Attachment::stage(source, &spool, name, size, image)?;
+            let mut desc = Attachment::stage(source, &spool, name, size, image)?;
+            desc.thumbnail = thumbnail
+                .filter(|data| image && data.len() <= 12 * 1024)
+                .map(|data| STANDARD.encode(data));
             spool.sync_all()?;
             let mut db = self.db()?;
             let tx = db.transaction()?;
@@ -168,7 +188,7 @@ impl Client {
                 params![id, serde_json::to_vec(&desc)?, now() + 7 * 86400],
             )?;
             for peer in peers {
-                Self::address(&tx, peer, true)?;
+                Self::address(&tx, peer)?;
                 tx.execute("INSERT INTO messages(peer,mid,mine,body,at,state,file,expires) VALUES(?,?,1,?,?,'queued',?,?)",params![peer,Uuid::new_v4().to_string(),desc.name,now(),id,now()+7*86400])?;
             }
             tx.commit()?;
@@ -374,6 +394,23 @@ impl Client {
             Err(e) => Err(e.into()),
         }
     }
+    pub fn incoming_thumbnail(&self, id: &str) -> Result<Option<Vec<u8>>> {
+        let db = self.db()?;
+        let task = Self::transfer(&db, id)?;
+        if task.outgoing
+            || !task.descriptor.image
+            || !matches!(task.state.as_str(), "offered" | "partial")
+        {
+            return Ok(None);
+        }
+        Ok(task
+            .descriptor
+            .thumbnail
+            .as_ref()
+            .filter(|s| s.len() <= 16384)
+            .and_then(|s| STANDARD.decode(s).ok()))
+    }
+
     pub fn outgoing_preview(&self, id: &str) -> Result<PathBuf> {
         let id = Uuid::parse_str(id)
             .map_err(|_| Error::Input("图片 ID 无效"))?

@@ -193,6 +193,8 @@ pub struct Attachment {
     pub name: String,
     pub size: u64,
     pub image: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) thumbnail: Option<String>,
     key: [u8; 32],
     tags: Vec<[u8; 16]>,
     digest: [u8; 32],
@@ -221,6 +223,7 @@ impl Attachment {
             name,
             size,
             image,
+            thumbnail: None,
             key: rand::random(),
             tags: vec![],
             digest: [0; 32],

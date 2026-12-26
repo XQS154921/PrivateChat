@@ -1,4 +1,6 @@
-import { ContactRound, MessageSquareMore, Plus, Puzzle, Search, Settings2, UserPlus, UsersRound, X } from "lucide-react";
+import { HomeScene } from "./appearance/HomeScene";
+import { useEffect, useRef, useState } from "react";
+import { Pin, Send, ContactRound, MessageSquareMore, Plus, Puzzle, Search, Settings2, UserPlus, UsersRound, X } from "lucide-react";
 import { Members, type ServerMember, type useMembers } from "./Members";
 import { avatarTone, initial } from "./avatar";
 import { clock, day, preview, type Snapshot } from "./api";
@@ -7,6 +9,8 @@ import { remarkFor, type ContactRemarks } from "./contactRemarks";
 export type InboxView = "messages" | "contacts";
 
 type Props = {
+  pins: string[];
+  drafts: Record<string,string>;
   directory: ReturnType<typeof useMembers>;
   busy: boolean;
   onAddMember: (member: ServerMember) => void;
@@ -27,23 +31,39 @@ type Props = {
 };
 
 export function InboxSidebar({
-  directory, busy, onAddMember, snapshot, peer, view, query, onSelectView, onSearch, onOpenChat, onContactTools, avatar, onDevice, onPlugins, onAdd, onRequest, remarks,
+  pins, drafts, directory, busy, onAddMember, snapshot, peer, view, query, onSelectView, onSearch, onOpenChat, onContactTools, avatar, onDevice, onPlugins, onAdd, onRequest, remarks,
 }: Props) {
+  const searchInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    function focusSearch(event: KeyboardEvent) {
+      const input = searchInput.current;
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "k" ||
+          !input?.getClientRects().length || document.querySelector(".modal-backdrop, .settings-page")) return;
+      event.preventDefault();
+      input.focus();
+      input.select();
+    }
+    window.addEventListener("keydown", focusSearch);
+    return () => window.removeEventListener("keydown", focusSearch);
+  }, []);
   const isContacts = view === "contacts";
   const title = isContacts ? "联系人" : "消息";
   const configured = !!snapshot.mailboxId;
   const deviceLabel = snapshot.displayName ?? "本机设备";
   const search = query.trim().toLocaleLowerCase();
+  const [filter, setFilter] = useState("全部");
+  const unread = snapshot.contacts.filter(c => c.unread).length;
   const contacts = snapshot.contacts
+    .filter(c => isContacts || filter === "全部" || (filter === "未读" ? c.unread : drafts[c.mailboxId]?.trim()))
     .map(contact => {
       const alias = remarkFor(remarks, contact.mailboxId);
       return { contact, alias, name: alias || contact.displayName };
     })
-    .filter(({ contact, name }) => name.toLocaleLowerCase().includes(search) || contact.displayName.toLocaleLowerCase().includes(search))
-    .sort((a, b) => isContacts ? a.name.localeCompare(b.name, "zh-CN") : b.contact.time - a.contact.time);
+    .filter(({ contact, name }) => name.toLocaleLowerCase().includes(search) || (!isContacts && contact.last.toLocaleLowerCase().includes(search)) || contact.displayName.toLocaleLowerCase().includes(search))
+    .sort((a, b) => isContacts ? a.name.localeCompare(b.name, "zh-CN") : Number(pins.includes(b.contact.mailboxId)) - Number(pins.includes(a.contact.mailboxId)) || b.contact.time - a.contact.time);
   return <>
     <nav className="workspace-rail" aria-label="主导航">
-      <div className="rail-brand" title="Private Chat"><MessageSquareMore size={24} aria-hidden="true"/></div>
+      <div className="rail-brand" title="Private Chat"><Send size={23} aria-hidden="true"/></div>
       <button type="button" className="rail-button" aria-label="消息" aria-pressed={!isContacts}
         title="消息" onClick={() => onSelectView("messages")}>
         <MessageSquareMore size={22} aria-hidden="true"/><span>消息</span>
@@ -64,9 +84,10 @@ export function InboxSidebar({
     </nav>
 
     <aside className="sidebar" aria-label={isContacts ? "联系人列表" : "消息列表"}>
+      <HomeScene/>
       <header className="sidebar-header">
         <div className="sidebar-heading">
-          <span className="wordmark">Private Chat</span>
+
           <h1>{title}</h1>
         </div>
         <button className="icon-button add-button" type="button" aria-label="添加联系人" title="添加联系人" onClick={onAdd}>
@@ -75,11 +96,20 @@ export function InboxSidebar({
       </header>
       <div className="search-box">
         <Search size={17} aria-hidden="true"/>
-        <input type="search" autoComplete="off" aria-label="搜索联系人" placeholder="搜索联系人"
+        <input ref={searchInput} type="search" title="搜索 (Ctrl + K)" aria-keyshortcuts="Control+k Meta+k" autoComplete="off" aria-label="搜索联系人" placeholder={isContacts ? "搜索联系人" : "搜索联系人或最近消息"}
+          onKeyDown={event => {
+            if (event.key === "Enter" && !event.nativeEvent.isComposing && search && contacts.length) {
+              onOpenChat(contacts[0].contact.mailboxId);
+            }
+          }}
           value={query} onChange={event => onSearch(event.target.value)}/>
         {query && <button type="button" className="icon-button search-clear" aria-label="清除搜索"
           onClick={() => onSearch("")}><X size={16} aria-hidden="true"/></button>}
       </div>
+      {!isContacts && <div className="inbox-tabs">
+        {["全部","未读","草稿"].map(label => <button key={label} aria-pressed={filter === label}
+          onClick={() => setFilter(label)}>{label}{label === "未读" && unread > 0 && " " + unread}</button>)}
+      </div>}
       <div className="contact-list">
         {snapshot.requests.length > 0 && <section className="friend-requests" aria-label="好友申请">
           <div className="friend-requests-title"><UserPlus size={16} aria-hidden="true"/><span>好友申请</span><b>{snapshot.requests.length}</b></div>
@@ -88,9 +118,9 @@ export function InboxSidebar({
               <span className={`avatar ${avatarTone(request.mailboxId)}`} aria-hidden="true">{initial(request.displayName)}</span>
               <strong>{request.displayName}</strong>
             </div>
-            <p>接受后请与对方核对安全码。</p>
+            <p>请确认你认识对方。</p>
             <div className="request-actions">
-              <button className="request-accept" onClick={() => onRequest(request.mailboxId, true)}>接受并核验</button>
+              <button className="request-accept" onClick={() => onRequest(request.mailboxId, true)}>接受申请</button>
               <button className="request-reject" onClick={() => onRequest(request.mailboxId, false)}>忽略</button>
             </div>
           </div>)}
@@ -100,20 +130,20 @@ export function InboxSidebar({
         {isContacts && configured && !preview && !!contacts.length && <h2 className="contact-group-title">我的联系人</h2>}
         {!contacts.length && !(isContacts && directory.members.length) && <div className="sidebar-empty">
           <span className="empty-orbit"><UsersRound size={22} aria-hidden="true"/></span>
-          <strong>{search ? "没有匹配的联系人" : configured ? "还没有联系人" : "创建本机身份"}</strong>
-          {!search && <button className="text-button" onClick={onAdd}>{configured ? "添加联系人" : "前往设置连接服务器"}</button>}
+          <strong>{!isContacts && filter !== "全部" ? "没有匹配的会话" : search ? "没有匹配的联系人" : configured ? "还没有联系人" : "创建本机身份"}</strong>
+          {!search && (isContacts || filter === "全部") && <button className="text-button" onClick={onAdd}>{configured ? "添加联系人" : "前往设置连接服务器"}</button>}
         </div>}
         {contacts.map(({ contact, alias, name }) => {
           const selected = peer === contact.mailboxId;
           const time = contact.time > 0 && (day(contact.time) === "今天" ? clock(contact.time) : day(contact.time));
-          const status = contact.verified ? "已核验设备" : "待核验设备";
-          const detail = isContacts ? status : contact.last || "暂无消息";
+          const draft = drafts[contact.mailboxId]?.trim();
+          const detail = isContacts ? "加密聊天" : draft ? <><b className="draft-label">[草稿] </b>{draft}</> : contact.last || "暂无消息";
           return <button type="button" className={`contact-item${selected ? " active" : ""}`}
             aria-current={selected ? "true" : undefined} key={contact.mailboxId} onClick={() => onOpenChat(contact.mailboxId)}
             onContextMenu={e => { e.preventDefault(); onContactTools(contact.mailboxId); }}>
             <span className={`avatar ${avatarTone(contact.mailboxId)}`} aria-hidden="true">{initial(name)}</span>
             <span className="contact-lines">
-              <strong>{name}</strong>
+              <strong>{!isContacts && pins.includes(contact.mailboxId) && <Pin size={13} aria-label="置顶"/>} {name}</strong>
               <span>{alias && `原名：${contact.displayName} · `}{detail}</span>
             </span>
             <span className="contact-meta">

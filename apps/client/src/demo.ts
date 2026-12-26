@@ -24,7 +24,7 @@ export const demoThreads: Record<string, Message[]> = {
   xu: thread([[104, false, "下周的展览你有空一起去吗？"]]),
   chen: thread([[1420, false, "把歌单留在这里，下次继续听。"]]),
   meng: thread([[1620, true, "没问题，到时候见。"]]),
-  xia: thread([[2840, false, "设备已经核验好了。"]]),
+  xia: thread([[2840, false, "收到，晚点聊。"]]),
 };
 
 const people: Array<[string, string]> = [
@@ -33,7 +33,7 @@ const people: Array<[string, string]> = [
 ];
 const contacts: Contact[] = people.map(([mailboxId, displayName]) => {
   const last = demoThreads[mailboxId].at(-1)!;
-  return { mailboxId, displayName, verified: true, code: "", last: last.body, time: last.at, unread: 0 };
+  return { mailboxId, displayName, last: last.body, time: last.at, unread: 0 };
 });
 
 export const demoSnapshot: Snapshot = { ...empty, displayName: "林舟", contacts };

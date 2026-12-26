@@ -1,4 +1,9 @@
 /target/
+/signing-local/
+/PrivateChat-交接.md
+*.p12
+*.dpapi
+*.pass
 .env
 *.sqlite
 *.sqlite-shm

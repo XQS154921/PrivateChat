@@ -1,0 +1,53 @@
+.sidebar:has(.home-scene),.mini-inbox:has(.home-scene) { position:relative; isolation:isolate; overflow:hidden; }
+.home-scene { position:absolute; inset:0; z-index:-1; overflow:hidden; pointer-events:none; }
+.home-scene > * { position:absolute; }
+:root[data-skin=stars] .home-scene {
+  background:radial-gradient(ellipse at 55% 69%,#b8668066,transparent 65%),linear-gradient(180deg,transparent 4%,#8f4d7a22 40%,#59152edb);
+}
+.home-scene .scene-glow { width:80%; aspect-ratio:1; left:10%; bottom:8%; background:radial-gradient(ellipse,#ffdec958,transparent 70%); }
+:root[data-skin=stars] .scene-art {
+  inset:30% 0 -12%; background:url("./christmas.png") center top/auto 111% no-repeat;
+  filter:drop-shadow(0 0 12px #ffbdd15e);
+}
+:root[data-skin=stars] .scene-snow {
+  inset:-120px -70px 0; opacity:.85;
+  background:radial-gradient(circle at 18px 23px,#fff 1.3px,transparent 2px) 0 0/115px 120px,
+    radial-gradient(circle at 53px 12px,#fff5d2aa 1px,transparent 2.3px) 0 0/84px 71px,
+    radial-gradient(circle at 14px 53px,#ffeab4bb .7px,transparent 3px) 0 0/145px 89px;
+}
+:root[data-skin=wave] .home-scene { background:linear-gradient(transparent 8%,#59c4c740 37%,#f8d4a988 65%,#206989); }
+:root[data-skin=wave] .scene-art { inset:25% 0 0; background:url("./bay.svg") center bottom/100% 100% no-repeat; }
+:root[data-skin=wave] .scene-glow { bottom:24%; left:22%; }
+.scene-boat { display:none; }
+:root[data-skin=wave] .scene-boat { display:block; width:23%; bottom:21%; left:38%; transform-origin:center bottom; }
+:root[data-skin=wave] .scene-ripples { inset:auto -30% 0; height:25%; background:repeating-radial-gradient(ellipse 120px 14px at 60% 0%,transparent 88%,#bdfaff50 94%,transparent 100%); opacity:.5; }
+:root[data-skin=plain] .home-scene,:root[data-photo-skin=yes] .home-scene { display:none; }
+:root[data-photo-skin=yes] .sidebar { background:linear-gradient(color-mix(in srgb,var(--surface) 78%,transparent),transparent 60%),var(--skin-photo) center/cover; }
+:root[data-skin] .sidebar .contact-item { background:color-mix(in srgb,var(--skin-sidebar,var(--surface)) 84%,transparent); }
+:root[data-skin] .sidebar .sidebar-empty { background:color-mix(in srgb,var(--surface) 90%,transparent); border-radius:20px; }
+:root[data-skin] .sidebar .contact-list { position:relative; }
+@keyframes snow-drift { to { background-position: -115px 240px,84px 213px,-145px 178px; } }
+@keyframes harbor-float { 0% { transform:translate(-45%,1px) rotate(-4deg); } 45% { transform:translate(0,-5px) rotate(3deg); } 100% { transform:translate(55%,2px) rotate(-2deg); } }
+@keyframes water-shine { to { transform:translateX(11%); opacity:.24; } }
+@keyframes sky-glow { to { transform:translate(10%,-8%) scale(1.2); opacity:.55; } }
+@media(prefers-reduced-motion:no-preference) {
+  :root[data-motion=on][data-skin=stars] .scene-snow { animation:snow-drift 15s linear infinite; }
+  :root[data-motion=on][data-skin=wave] .scene-boat { animation:harbor-float 12s ease-in-out infinite alternate; }
+  :root[data-motion=on][data-skin=wave] .scene-ripples { animation:water-shine 5s ease-in-out infinite alternate; }
+  :root[data-motion=on] .scene-glow { animation:sky-glow 7s ease-in-out infinite alternate; }
+}
+:root[data-skin] .mini-inbox { min-height:165px; grid-template-columns:minmax(0,1fr) auto; }
+.mini-inbox .home-scene { display:block; padding:0; background:transparent; }
+:root[data-skin=stars] .mini-inbox .scene-art { inset:0 0 -30% 40%; background-size:contain; }
+:root[data-skin] .mini-inbox > div:not(.home-scene) { max-width:165px; }
+
+.main-panel[data-peer-art=stars] .topbar {
+  background: url("./christmas.png") right 112px top 6% / 42px auto no-repeat,linear-gradient(110deg,color-mix(in srgb,var(--peer-a) 19%,var(--surface)),color-mix(in srgb,var(--peer-b) 11%,var(--surface)));
+}
+.main-panel[data-peer-art=wave] .topbar {
+  background:url("./bay.svg") right 112px center / 68px auto no-repeat,linear-gradient(110deg,color-mix(in srgb,var(--peer-a) 19%,var(--surface)),color-mix(in srgb,var(--peer-b) 11%,var(--surface)));
+}
+@media(max-width:520px){
+  .main-panel[data-peer-art] .topbar { background-position:right 86px center,center; }
+  .main-panel[data-peer-art] .conversation-title { padding-right:55px; }
+}

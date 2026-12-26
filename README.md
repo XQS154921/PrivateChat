@@ -1,5 +1,7 @@
 # Private Chat — Windows / Android
 
+[中文技术交接与验收手册](docs/handover.md)
+
 A self-hosted Rust relay and shared Rust client core for a Tauri 2 Windows/Android messenger. The client includes encrypted one-to-one messaging, incoming contact requests, local SQLite state, and targeted resumable encrypted file delivery. It is an early release, not independently audited or suitable for high-risk communications.
 
 ## 一键部署聊天服务器
@@ -25,7 +27,7 @@ apt-get update && apt-get install -y ca-certificates curl && f=$(mktemp) && curl
 - A device is its own identity; no phone/email registration and no history synchronization.
 - Windows and Android clients share the same Rust client core.
 - One-to-one text and targeted file/image delivery are implemented. Group chat/administration and group key management remain planned, not implemented.
-- Adding one PC2 address card sends an encrypted contact request; the recipient can accept or ignore it. Acceptance creates an unverified contact; both people must still compare the safety code out of band before messages/files are enabled.
+- Adding one PC2 address card sends an encrypted contact request; the recipient can accept or ignore it. Wait for acceptance before sending messages or files. Earlier messages may be discarded. Adding a card or accepting a request trusts its initial public key without independent identity confirmation. Existing contacts, including previously unconfirmed ones, become active on upgrade.
 - Messages and files remain encrypted. The relay records member display names, public device IDs, public keys and recent activity. Registered devices can list members and see approximate online status.
 - Undelivered messages and file sessions expire seven days after creation. A message is deleted after its recipient acknowledges durable local receipt.
 - Files go to explicitly selected device mailboxes. Each selected recipient can download only until that device acknowledges completion. The object is removed after all selected devices complete, or sooner if the sender deletes it.
@@ -36,7 +38,7 @@ apt-get update && apt-get install -y ca-certificates curl && f=$(mktemp) && curl
 
 - server/ — Axum HTTP relay, SQLite metadata, file chunk store and expiry cleanup.
 - crates/client-core/ — shared Windows/Android Rust core for authenticated message envelopes, local SQLite/outbox, encrypted attachments, and resumable transfers.
-- apps/client/ — Tauri 2 + React chat UI, device verification and native file workflow. See [apps/client/README.md](apps/client/README.md) for security limits and build steps.
+- apps/client/ — Tauri 2 + React chat UI, contact management and native file workflow. See [apps/client/README.md](apps/client/README.md) for security limits and build steps.
 - docs/architecture.md — architecture and threat model.
 - docs/protocol-v1-proposal.md — implemented HTTP v1 contract and remaining client-side security work.
 - deploy/ — systemd and Caddy examples for a Linux VPS.
@@ -59,7 +61,7 @@ Run checks:
 
 ## Client development (Windows / Android)
 
-The shared native client core handles manual safety-code verification, encrypted direct text, local persistence, and encrypted selected-recipient files. It does not yet implement group chat/key management, forward secrecy, notifications, or background transfers. Read the client security limitations before handling sensitive content.
+The shared native client core handles contact key pinning, encrypted direct text, local persistence, and encrypted selected-recipient files. It does not yet implement group chat/key management, forward secrecy, notifications, or background transfers. Read the client security limitations before handling sensitive content.
 
 Windows browser preview/development: from `apps/client`, run `npm ci`, `npm run build`, then `npx tauri dev`. Android project/build instructions are in the client README. Linux desktop client packaging is out of scope; the existing Linux relay deployment examples are separate.
 
@@ -94,7 +96,7 @@ See the protocol document for payloads and authorization. WebSockets/push notifi
 - Use the chat menu to search all locally stored messages in the conversation, browse its files or export just that chat.
 - Edit your display name and local avatar in Settings. Android notification controls are also available there. Notification delivery depends on the device allowing background work.
 
-- Open Contacts to browse the server directory. Devices appear after their first successful heartbeat. Verify safety codes independently before messaging.
+- Open Contacts to browse the server directory. Devices appear after their first successful heartbeat. Only add devices from trusted sources.
 - Settings includes appearance, plugins, device details and the project link. Export saves an **unencrypted ZIP**. Extract it and open `index.html` locally. Choose a single conversation in Settings or from the chat menu. Only that conversation and its optional completed incoming files are included. It omits credentials and cannot restore an identity.
 
 ## Security and deployment status

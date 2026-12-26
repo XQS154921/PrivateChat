@@ -1,4 +1,7 @@
 //! Shared native state. Only the explicitly public view models cross the WebView boundary.
+mod backup;
+mod profiles;
+pub use profiles::{ProfileInfo, Profiles};
 mod export;
 mod files;
 mod messages;
@@ -86,9 +89,6 @@ impl Session {
             .map_err(|_| Error::Interrupted)?
             .clone())
     }
-    fn code(&self, other: Address) -> String {
-        self.address.safety_code(other, &self.account.origin)
-    }
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -111,18 +111,16 @@ pub struct ServerMember {
 pub struct Contact {
     pub mailbox_id: String,
     pub display_name: String,
-    pub verified: bool,
-    pub code: String,
     pub last: String,
     pub time: i64,
     pub unread: u32,
+    pub look: Option<String>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContactRequest {
     pub mailbox_id: String,
     pub display_name: String,
-    pub code: String,
     pub time: i64,
 }
 #[derive(Serialize, Default)]
@@ -141,6 +139,7 @@ pub struct Client {
     admin_token: tokio::sync::Mutex<Option<String>>,
     dir: PathBuf,
     session: OnceLock<Session>,
+    look: Mutex<Option<String>>,
     sync: tokio::sync::Mutex<()>,
     transfers: Mutex<std::collections::HashMap<String, std::sync::Arc<files::TransferStatus>>>,
     slots: tokio::sync::Semaphore,
@@ -239,7 +238,9 @@ impl Client {
             _ => return Err(Error::Input("客户端数据库版本较新，请更新本机应用")),
         }
         db.execute_batch(
-            "CREATE INDEX IF NOT EXISTS incoming_unread ON messages(seq) WHERE unread=1 AND mine=0",
+            "CREATE TABLE IF NOT EXISTS peer_looks(peer TEXT PRIMARY KEY, look TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS look_cache(peer TEXT, outgoing INTEGER, tag TEXT, value TEXT, PRIMARY KEY(peer,outgoing,tag));
+             CREATE INDEX IF NOT EXISTS incoming_unread ON messages(seq) WHERE unread=1 AND mine=0",
         )?;
         let existing: Option<Vec<u8>> = db
             .query_row("SELECT data FROM account", [], |row| row.get(0))
@@ -253,6 +254,7 @@ impl Client {
             admin_token: tokio::sync::Mutex::new(None),
             dir,
             session,
+            look: Default::default(),
             sync: Default::default(),
             transfers: Default::default(),
             slots: tokio::sync::Semaphore::new(2),
@@ -260,6 +262,10 @@ impl Client {
     }
     fn db(&self) -> Result<MutexGuard<'_, Connection>> {
         self.db.lock().map_err(|_| Error::Interrupted)
+    }
+    pub fn notification_key(&self) -> Option<i64> {
+        let id = Uuid::parse_str(&self.session.get()?.account.mailbox.mailbox_id).ok()?;
+        Some(id.as_u128() as i64)
     }
     pub fn is_registered(&self) -> bool {
         self.session.get().is_some()
@@ -429,7 +435,7 @@ impl Client {
         }
         // Keep the pinned identity and delivered history. Re-adding requires verification.
         let changed = tx.execute(
-            "UPDATE contacts SET removed=1,verified=0 WHERE peer=? AND removed=0",
+            "UPDATE contacts SET removed=1 WHERE peer=? AND removed=0",
             [peer],
         )?;
         if changed == 0 {
@@ -476,7 +482,7 @@ impl Client {
             .optional()?
             .ok_or(Error::Input("该好友申请不存在或已处理"))?;
         let changed = db.execute(
-            "INSERT INTO contacts(peer,label,public,verified) VALUES(?,?,?,0) ON CONFLICT(peer) DO UPDATE SET removed=0,label=excluded.label WHERE contacts.removed=1 AND contacts.public=excluded.public",
+            "INSERT INTO contacts(peer,label,public) VALUES(?,?,?) ON CONFLICT(peer) DO UPDATE SET removed=0,label=excluded.label WHERE contacts.removed=1 AND contacts.public=excluded.public",
             params![peer, label, public],
         )?;
         if changed == 0 {
@@ -490,47 +496,45 @@ impl Client {
             .execute("DELETE FROM contact_requests WHERE peer=?", [peer])?;
         Ok(())
     }
-    fn address(db: &Connection, peer: &str, verified: bool) -> Result<Address> {
+    fn address(db: &Connection, peer: &str) -> Result<Address> {
         let public_key = db
             .query_row(
-                "SELECT public FROM contacts WHERE peer=? AND removed=0 AND (verified OR NOT ?)",
-                params![peer, verified],
+                "SELECT public FROM contacts WHERE peer=? AND removed=0",
+                [peer],
                 |r| r.get(0),
             )
             .optional()?
-            .ok_or(Error::Input("请先添加联系人并核对安全码"))?;
+            .ok_or(Error::Input("请先添加联系人"))?;
         Ok(Address {
             id: Uuid::parse_str(peer).map_err(|_| Error::Input("无效的联系人"))?,
             public_key,
         })
     }
-    pub fn verify(&self, peer: &str, code: &str) -> Result<()> {
-        let db = self.db()?;
-        if self.session()?.code(Self::address(&db, peer, false)?) != code {
-            return Err(Error::Input("安全码不匹配，请重新核对"));
+    pub fn set_look(&self, mailbox: &str, look: String) -> Result<()> {
+        if self.session()?.account.mailbox.mailbox_id != mailbox || look.len() > 2048 {
+            return Err(Error::Input("装扮信息无效"));
         }
-        db.execute("UPDATE contacts SET verified=1 WHERE peer=?", [peer])?;
+        *self.look.lock().map_err(|_| Error::Interrupted)? = Some(look);
         Ok(())
     }
+
     pub fn snapshot(&self) -> Result<Snapshot> {
         let Some(me) = self.session.get() else {
             return Ok(Snapshot::default());
         };
         let db = self.db()?;
-        let mut stmt=db.prepare("SELECT c.peer,c.label,c.verified,substr(m.body,1,70),m.at,(SELECT COUNT(*) FROM messages u WHERE u.peer=c.peer AND u.unread=1) FROM contacts c LEFT JOIN messages m ON m.rowid=(SELECT max(rowid) FROM messages t WHERE t.peer=c.peer AND t.state<>'hidden') WHERE c.removed=0 ORDER BY m.rowid DESC,c.rowid DESC")?;
+        let mut stmt=db.prepare("SELECT c.peer,c.label,substr(m.body,1,70),m.at,(SELECT COUNT(*) FROM messages u WHERE u.peer=c.peer AND u.unread=1),(SELECT look FROM peer_looks p WHERE p.peer=c.peer) FROM contacts c LEFT JOIN messages m ON m.rowid=(SELECT max(rowid) FROM messages t WHERE t.peer=c.peer AND t.state<>'hidden') WHERE c.removed=0 ORDER BY m.rowid DESC,c.rowid DESC")?;
         let mut rows = stmt.query([])?;
         let mut contacts = Vec::new();
         while let Some(r) = rows.next()? {
             let mailbox_id: String = r.get(0)?;
-            let code = me.code(Self::address(&db, &mailbox_id, false)?);
             contacts.push(Contact {
                 mailbox_id,
                 display_name: r.get(1)?,
-                verified: r.get(2)?,
-                code,
-                last: r.get::<_, Option<_>>(3)?.unwrap_or_default(),
-                time: r.get::<_, Option<_>>(4)?.unwrap_or_default(),
-                unread: r.get(5)?,
+                last: r.get::<_, Option<_>>(2)?.unwrap_or_default(),
+                time: r.get::<_, Option<_>>(3)?.unwrap_or_default(),
+                unread: r.get(4)?,
+                look: r.get(5)?,
             });
         }
         let pending = db.query_row(
@@ -552,7 +556,7 @@ impl Client {
         let mut requests = Vec::new();
         for row in request_rows {
             let (mailbox_id, display_name, public_key, time) = row?;
-            let address = Address {
+            let _address = Address {
                 id: Uuid::parse_str(&mailbox_id).map_err(|_| Error::Input("无效的好友申请"))?,
                 public_key: public_key
                     .try_into()
@@ -561,7 +565,6 @@ impl Client {
             requests.push(ContactRequest {
                 mailbox_id,
                 display_name,
-                code: me.code(address),
                 time,
             });
         }

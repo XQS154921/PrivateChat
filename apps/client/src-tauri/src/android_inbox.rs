@@ -6,8 +6,8 @@ use jni::{
 };
 use std::{path::PathBuf, sync::Mutex, time::Duration};
 
-// A job can start before MainActivity. Both entry points must share one poll lock and cursor.
-static CLIENT: Mutex<Option<Arc<Client>>> = Mutex::new(None);
+// A separate service process opens the active database without starting a WebView.
+static CLIENT: Mutex<Option<(PathBuf, Arc<Client>)>> = Mutex::new(None);
 pub static REFRESH: AtomicBool = AtomicBool::new(false);
 
 fn signal(webview: &Webview, transfer: Option<bool>) {
@@ -46,19 +46,21 @@ impl Drop for FileWork<'_> {
     }
 }
 
-pub fn shared_client(dir: PathBuf) -> Result<Arc<Client>, Error> {
+fn shared_client(dir: PathBuf) -> Result<Arc<Client>, Error> {
     let mut current = CLIENT.lock().map_err(|_| Error::Interrupted)?;
-    if let Some(client) = current.as_ref() {
-        return Ok(client.clone());
+    if let Some((path, client)) = current.as_ref() {
+        if path == &dir && client.is_registered() {
+            return Ok(client.clone());
+        }
     }
-    let client = Arc::new(Client::open(dir)?);
-    *current = Some(client.clone());
+    let client = Arc::new(Client::open(&dir)?);
+    *current = Some((dir, client.clone()));
     Ok(client)
 }
 
 fn summary(env: &mut JNIEnv<'_>, directory: JString<'_>, background: bool) -> Option<jlongArray> {
     let dir: String = env.get_string(&directory).ok()?.into();
-    let dir = PathBuf::from(dir);
+    let dir = Profiles::active_dir(&PathBuf::from(dir)).ok()?;
     if !dir.join("private-chat.sqlite").is_file() {
         return None;
     }
@@ -76,8 +78,9 @@ fn summary(env: &mut JNIEnv<'_>, directory: JString<'_>, background: bool) -> Op
         }
     }
     let (count, latest) = client.unread_summary().ok()?;
-    let result = env.new_long_array(2).ok()?;
-    env.set_long_array_region(&result, 0, &[count, latest])
+    let account = client.notification_key()?;
+    let result = env.new_long_array(3).ok()?;
+    env.set_long_array_region(&result, 0, &[count, latest, account])
         .ok()?;
     Some(result.into_raw())
 }

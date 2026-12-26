@@ -1,7 +1,10 @@
 #[cfg(target_os = "android")]
 mod android_inbox;
 mod assistant;
+mod packs;
 mod pictures;
+mod portable;
+use private_chat_core::client::Profiles;
 mod updates;
 #[cfg(windows)]
 mod windows_inbox;
@@ -25,7 +28,7 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_fs::{FilePath, FsExt, OpenOptions};
 use tauri_plugin_opener::OpenerExt;
 
-type Runtime<'a> = State<'a, Arc<Client>>;
+type Runtime<'a> = State<'a, Arc<Profiles>>;
 type Reply<T> = Result<T, String>;
 fn explain(e: Error) -> String {
     match e {
@@ -39,7 +42,7 @@ fn explain(e: Error) -> String {
             "请输入中继的 HTTPS 根地址".into()
         }
         Error::Network(RelayError::Request(_)) => "暂时连不上中继，请检查网络或 HTTPS 证书".into(),
-        Error::Network(RelayError::InvalidRecipients) => "请选择已核验的收件人".into(),
+        Error::Network(RelayError::InvalidRecipients) => "请选择联系人作为收件人".into(),
         Error::Network(RelayError::InvalidFileSize) => "文件须为 1 字节至 10 GiB".into(),
         Error::Network(RelayError::HttpStatus(status)) => format!("中继返回错误 {status}"),
         Error::Network(_) => "传输失败，请检查中继和文件后重试".into(),
@@ -47,8 +50,12 @@ fn explain(e: Error) -> String {
     }
 }
 #[tauri::command]
+async fn set_look(runtime: Runtime<'_>, mailbox: String, look: String) -> Reply<()> {
+    runtime.current().set_look(&mailbox, look).map_err(explain)
+}
+#[tauri::command]
 async fn get_snapshot(runtime: Runtime<'_>) -> Reply<Snapshot> {
-    runtime.snapshot().map_err(explain)
+    runtime.current().snapshot().map_err(explain)
 }
 fn admin_error(err: Error) -> String {
     match err {
@@ -64,6 +71,7 @@ fn admin_error(err: Error) -> String {
 #[tauri::command]
 async fn admin_login(runtime: Runtime<'_>, password: String) -> Reply<u64> {
     runtime
+        .current()
         .admin_login(&password)
         .await
         .map_err(|err| match err {
@@ -78,40 +86,53 @@ async fn admin_login(runtime: Runtime<'_>, password: String) -> Reply<u64> {
 
 #[tauri::command]
 async fn admin_logout(runtime: Runtime<'_>) -> Reply<()> {
-    runtime.admin_logout().await.map_err(admin_error)
+    runtime.current().admin_logout().await.map_err(admin_error)
 }
 
 #[tauri::command]
 async fn admin_members(runtime: Runtime<'_>) -> Reply<Vec<AdminMember>> {
-    runtime.admin_members().await.map_err(|err| match err {
-        Error::Network(RelayError::HttpStatus(404 | 405)) => {
-            "当前中继尚未支持服务器管理，请先升级中继".into()
-        }
-        other => admin_error(other),
-    })
+    runtime
+        .current()
+        .admin_members()
+        .await
+        .map_err(|err| match err {
+            Error::Network(RelayError::HttpStatus(404 | 405)) => {
+                "当前中继尚未支持服务器管理，请先升级中继".into()
+            }
+            other => admin_error(other),
+        })
 }
 
 #[tauri::command]
 async fn remove_member(runtime: Runtime<'_>, id: String) -> Reply<()> {
-    runtime.remove_member(&id).await.map_err(|err| match err {
-        Error::Network(RelayError::HttpStatus(404)) => "设备已不存在，请刷新成员列表".into(),
-        other => admin_error(other),
-    })
+    runtime
+        .current()
+        .remove_member(&id)
+        .await
+        .map_err(|err| match err {
+            Error::Network(RelayError::HttpStatus(404)) => "设备已不存在，请刷新成员列表".into(),
+            other => admin_error(other),
+        })
 }
 
 #[tauri::command]
 async fn recall_text(runtime: Runtime<'_>, peer: String, seq: i64) -> Reply<()> {
-    runtime.recall_text(&peer, seq).await.map_err(explain)
+    runtime
+        .current()
+        .recall_text(&peer, seq)
+        .await
+        .map_err(explain)
 }
 
 #[tauri::command]
 fn hide_text(runtime: Runtime<'_>, peer: String, seqs: Vec<i64>) -> Reply<()> {
-    runtime.hide_text(&peer, &seqs).map_err(explain)
+    runtime.current().hide_text(&peer, &seqs).map_err(explain)
 }
 
 #[tauri::command]
 async fn sync_members(runtime: Runtime<'_>, list: bool) -> Reply<Vec<ServerMember>> {
     runtime
+        .current()
         .sync_members(list)
         .await
         .map_err(|error| match error {
@@ -129,54 +150,65 @@ async fn enroll_device(
     display_name: String,
     enrollment_token: Option<String>,
 ) -> Reply<()> {
-    runtime
-        .enroll(
-            &relay_url,
-            &display_name,
-            enrollment_token.as_deref().unwrap_or_default(),
-        )
-        .await
-        .map_err(|err| match err {
-            Error::Network(RelayError::HttpStatus(401 | 403)) => {
-                "该服务器限制注册。请在下方展开限制注册选项，填写管理员提供的接入密钥。".to_string()
-            }
-            other => explain(other),
-        })
+    let _guard = runtime.operation.lock().await;
+    let token = enrollment_token.as_deref().unwrap_or_default();
+    let current = runtime.current();
+    if current.is_registered() {
+        runtime.enroll_new(&relay_url, &display_name, token).await
+    } else {
+        current.enroll(&relay_url, &display_name, token).await
+    }
+    .map_err(|err| match err {
+        Error::Network(RelayError::HttpStatus(401 | 403)) => {
+            "该服务器限制注册。请在下方展开限制注册选项，填写管理员提供的接入密钥。".to_string()
+        }
+        other => explain(other),
+    })
 }
 #[tauri::command]
 fn update_profile(runtime: Runtime<'_>, display_name: String) -> Reply<()> {
-    runtime.update_profile(&display_name).map_err(explain)
+    runtime
+        .current()
+        .update_profile(&display_name)
+        .map_err(explain)
 }
 #[tauri::command]
 async fn make_invite(runtime: Runtime<'_>) -> Reply<String> {
-    runtime.invite().map_err(explain)
+    runtime.current().invite().map_err(explain)
 }
 #[tauri::command]
 async fn add_contact(runtime: Runtime<'_>, invite: String, nickname: String) -> Reply<String> {
-    runtime.add_contact(&invite, &nickname).map_err(explain)
+    runtime
+        .current()
+        .add_contact(&invite, &nickname)
+        .map_err(explain)
 }
 #[tauri::command]
 async fn remove_contact(runtime: Runtime<'_>, peer: String) -> Reply<()> {
-    runtime.remove_contact(&peer).map_err(explain)
+    runtime.current().remove_contact(&peer).map_err(explain)
 }
 #[tauri::command]
 async fn accept_contact_request(runtime: Runtime<'_>, peer: String) -> Reply<()> {
-    runtime.accept_contact_request(&peer).map_err(explain)
+    runtime
+        .current()
+        .accept_contact_request(&peer)
+        .map_err(explain)
 }
 #[tauri::command]
 async fn reject_contact_request(runtime: Runtime<'_>, peer: String) -> Reply<()> {
-    runtime.reject_contact_request(&peer).map_err(explain)
-}
-#[tauri::command]
-async fn verify(runtime: Runtime<'_>, peer: String, code: String) -> Reply<()> {
-    runtime.verify(&peer, &code).map_err(explain)
+    runtime
+        .current()
+        .reject_contact_request(&peer)
+        .map_err(explain)
 }
 #[tauri::command]
 async fn poll_inbox(runtime: Runtime<'_>, webview: Webview) -> Reply<usize> {
     #[cfg(windows)]
-    let count = windows_inbox::poll(&runtime).await.map_err(explain)?;
+    let count = windows_inbox::poll(&runtime.current())
+        .await
+        .map_err(explain)?;
     #[cfg(not(windows))]
-    let count = runtime.poll().await.map_err(explain)?;
+    let count = runtime.current().poll().await.map_err(explain)?;
     #[cfg(not(target_os = "android"))]
     let _ = webview;
     #[cfg(target_os = "android")]
@@ -200,7 +232,10 @@ async fn history(
     before: Option<i64>,
     from: Option<i64>,
 ) -> Reply<HistoryPage> {
-    runtime.history_page(&peer, before, from).map_err(explain)
+    runtime
+        .current()
+        .history_page(&peer, before, from)
+        .map_err(explain)
 }
 #[tauri::command]
 async fn search_history(
@@ -210,7 +245,7 @@ async fn search_history(
     query: String,
     files_only: bool,
 ) -> Reply<HistoryPage> {
-    let client = runtime.inner().clone();
+    let client = runtime.current();
     tokio::task::spawn_blocking(move || {
         client
             .search_history(&peer, before, &query, files_only)
@@ -221,15 +256,15 @@ async fn search_history(
 }
 #[tauri::command]
 async fn mark_read(runtime: Runtime<'_>, peer: String, through: i64) -> Reply<()> {
-    runtime.mark_read(&peer, through).map_err(explain)
+    runtime.current().mark_read(&peer, through).map_err(explain)
 }
 #[tauri::command]
 async fn queue_text(runtime: Runtime<'_>, peer: String, text: String) -> Reply<i64> {
-    runtime.queue_text(&peer, &text).map_err(explain)
+    runtime.current().queue_text(&peer, &text).map_err(explain)
 }
 #[tauri::command]
 async fn send_text(runtime: Runtime<'_>, seq: i64) -> Reply<()> {
-    runtime.send_text(seq).await.map_err(explain)
+    runtime.current().send_text(seq).await.map_err(explain)
 }
 #[tauri::command]
 async fn transfer(runtime: Runtime<'_>, webview: Webview, id: String) -> Reply<()> {
@@ -237,15 +272,15 @@ async fn transfer(runtime: Runtime<'_>, webview: Webview, id: String) -> Reply<(
     let _work = android_inbox::FileWork::start(&webview);
     #[cfg(not(target_os = "android"))]
     let _ = webview;
-    runtime.run_transfer(&id).await.map_err(explain)
+    runtime.current().run_transfer(&id).await.map_err(explain)
 }
 #[tauri::command]
 async fn pause(runtime: Runtime<'_>, id: String) -> Reply<()> {
-    runtime.pause(&id).map_err(explain)
+    runtime.current().pause(&id).map_err(explain)
 }
 #[tauri::command]
 async fn revoke(runtime: Runtime<'_>, id: String) -> Reply<()> {
-    runtime.revoke(&id).await.map_err(explain)
+    runtime.current().revoke(&id).await.map_err(explain)
 }
 
 fn picked_name(path: &FilePath, image: bool) -> String {
@@ -424,7 +459,7 @@ async fn stage_attachment(
     // Only the native picker creates these resources. No file path comes from the webview.
     #[cfg(target_os = "android")]
     let _work = android_inbox::FileWork::start(&webview);
-    let client = runtime.inner().clone();
+    let client = runtime.current();
     let picked = selected.clone();
     let result =
         tokio::task::spawn_blocking(move || prepare_attachment(&app, &client, &picked, &peers))
@@ -512,17 +547,41 @@ fn prepare_attachment(
 }
 #[tauri::command]
 async fn message_notifications(webview: Webview, open_settings: bool) -> Reply<bool> {
-    android_setting(webview, Some(open_settings), None).await
+    android_setting(webview, Some(open_settings), None, false).await
 }
 #[tauri::command]
-async fn background_messages(webview: Webview, enabled: Option<bool>) -> Reply<bool> {
-    android_setting(webview, None, enabled).await
+async fn background_messages(
+    webview: Webview,
+    enabled: Option<bool>,
+    manage: Option<bool>,
+    test_reminder: Option<bool>,
+) -> Reply<bool> {
+    #[cfg(target_os = "android")]
+    if manage == Some(true) {
+        webview
+            .with_webview(move |view| {
+                view.jni_handle().exec(move |env, activity, _| {
+                    if env
+                        .call_method(activity, "manageStartup", "()V", &[])
+                        .is_err()
+                    {
+                        let _ = env.exception_clear();
+                    }
+                });
+            })
+            .map_err(|_| "请打开系统应用启动管理")?;
+        return Ok(true);
+    }
+    let _ = manage;
+    android_setting(webview, None, enabled, test_reminder.unwrap_or(false)).await
 }
 async fn android_setting(
     webview: Webview,
     open_settings: Option<bool>,
     enabled: Option<bool>,
+    test_reminder: bool,
 ) -> Reply<bool> {
+    let _ = test_reminder;
     #[cfg(target_os = "android")]
     {
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -541,9 +600,11 @@ async fn android_setting(
                             activity,
                             "backgroundMessages",
                             "(I)Z",
-                            &[jni::objects::JValue::Int(
-                                enabled.map(i32::from).unwrap_or(-1),
-                            )],
+                            &[jni::objects::JValue::Int(if test_reminder {
+                                2
+                            } else {
+                                enabled.map(i32::from).unwrap_or(-1)
+                            })],
                         )
                     }
                     .and_then(|v| v.z());
@@ -561,7 +622,21 @@ async fn android_setting(
             .flatten()
             .ok_or_else(|| "请在系统设置中查看通知权限".to_string())
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(windows)]
+    {
+        if let Some(open) = open_settings {
+            if open {
+                webview
+                    .app_handle()
+                    .opener()
+                    .open_url("ms-settings:notifications", None::<&str>)
+                    .map_err(|_| "请打开 Windows 设置 → 系统 → 通知".to_string())?;
+            }
+            return Ok(true);
+        }
+        windows_inbox::background(webview.app_handle(), enabled)
+    }
+    #[cfg(not(any(windows, target_os = "android")))]
     {
         let _ = (webview, open_settings, enabled);
         Ok(false)
@@ -582,7 +657,7 @@ async fn export_chat(
     peer: String,
     include_files: bool,
 ) -> Reply<Option<ExportSummary>> {
-    let client = runtime.inner().clone();
+    let client = runtime.current();
     tokio::task::spawn_blocking(move || {
         if !client.has_messages(&peer).map_err(explain)? {
             return Err("该会话没有可导出的消息".to_string());
@@ -618,7 +693,7 @@ async fn export_chat(
 
 #[tauri::command]
 async fn export_file(app: AppHandle, runtime: Runtime<'_>, id: String) -> Reply<bool> {
-    let saved = runtime.saved_file(&id).map_err(explain)?;
+    let saved = runtime.current().saved_file(&id).map_err(explain)?;
     tokio::task::spawn_blocking(move || {
         let source = File::open(saved.path).map_err(|_| "本地附件不存在")?;
         let (name, mut source) = file_source(source, &saved.name)?;
@@ -676,18 +751,23 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let dir = app.path().app_local_data_dir()?;
-            #[cfg(target_os = "android")]
-            let client = android_inbox::shared_client(dir)?;
-            #[cfg(not(target_os = "android"))]
-            let client = Arc::new(Client::open(dir)?);
+            let client = Arc::new(Profiles::open(dir)?);
             #[cfg(windows)]
             if let Some(window) = app.get_webview_window("main") {
-                windows_inbox::watch(window, client.clone());
+                windows_inbox::setup(window, client.clone());
             }
             app.manage(client);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            packs::share_pack,
+            packs::read_pack,
+            packs::export_pack,
+            portable::profiles,
+            portable::switch_profile,
+            portable::backup_profile,
+            portable::restore_profile,
+            set_look,
             get_snapshot,
             enroll_device,
             update_profile,
@@ -709,7 +789,6 @@ pub fn run() {
             remove_contact,
             accept_contact_request,
             reject_contact_request,
-            verify,
             poll_inbox,
             history,
             search_history,

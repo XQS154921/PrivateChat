@@ -21,6 +21,8 @@ pub struct HistoryPage {
 pub(super) struct Envelope {
     pub(super) mid: Uuid,
     pub(super) content: Content,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    look: Option<String>,
 }
 #[derive(Serialize, Deserialize)]
 pub(super) enum Content {
@@ -153,7 +155,7 @@ impl Client {
             return Err(Error::Input("消息不能为空，最多 32 KiB"));
         }
         let db = self.db()?;
-        Self::address(&db, peer, true)?;
+        Self::address(&db, peer)?;
         let (count,bytes):(usize,usize)=db.query_row("SELECT COUNT(*),COALESCE(SUM(length(body)),0) FROM messages WHERE mine=1 AND state='queued' AND expires>?",[now()],|r|Ok((r.get(0)?,r.get(1)?)))?;
         if count >= 1000 || bytes.saturating_add(text.len()) > 64 * 1024 * 1024 {
             return Err(Error::Input("本机待发送队列已满，请检查网络并稍后重试"));
@@ -212,14 +214,61 @@ impl Client {
         Ok(())
     }
 
+    fn look_tag(value: &str) -> String {
+        use sha2::{Digest, Sha256};
+        format!("@{}", B64.encode(&Sha256::digest(value.as_bytes())[..16]))
+    }
+
+    // New design: send the small allowlisted recipe once. Unchanged: omit the entire field.
+    // Returning to a known design: only the reference crosses the wire.
+    pub(super) fn look_update(&self, peer: &str) -> Result<Option<(String, String)>> {
+        let Some(value) = self.look.lock().map_err(|_| Error::Interrupted)?.clone() else {
+            return Ok(None);
+        };
+        let tag = Self::look_tag(&value);
+        let db = self.db()?;
+        let last:Option<String>=db.query_row("SELECT tag FROM look_cache WHERE peer=? AND outgoing=1 ORDER BY rowid DESC LIMIT 1",[peer],|r|r.get(0)).optional()?;
+        if last.as_ref() == Some(&tag) {
+            return Ok(None);
+        }
+        let known: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM look_cache WHERE peer=? AND outgoing=1 AND tag=?)",
+            params![peer, tag],
+            |r| r.get(0),
+        )?;
+        let payload = if known { tag.clone() } else { value };
+        Ok(Some((tag, payload)))
+    }
+
+    fn cache_look(
+        db: &Connection,
+        peer: &str,
+        outgoing: bool,
+        tag: &str,
+        value: &str,
+    ) -> Result<()> {
+        db.execute(
+            "INSERT OR REPLACE INTO look_cache(peer,outgoing,tag,value) VALUES(?,?,?,?)",
+            params![peer, outgoing, tag, value],
+        )?;
+        db.execute("DELETE FROM look_cache WHERE rowid IN (SELECT rowid FROM look_cache WHERE peer=? AND outgoing=? ORDER BY rowid DESC LIMIT -1 OFFSET 64)",params![peer,outgoing])?;
+        Ok(())
+    }
+
     async fn submit_envelope(&self, peer: &str, mid: &str, content: Content) -> Result<()> {
         let me = self.session()?;
         let to = {
             let db = self.db()?;
-            Self::address(&db, peer, true)?
+            Self::address(&db, peer)?
+        };
+        let change = if matches!(content, Content::Text(_) | Content::File { .. }) {
+            self.look_update(peer)?
+        } else {
+            None
         };
         let envelope = Envelope {
             mid: Uuid::parse_str(mid).map_err(|_| Error::Interrupted)?,
+            look: change.as_ref().map(|(_, payload)| payload.clone()),
             content,
         };
         let wire = me.account.identity.seal(
@@ -231,11 +280,17 @@ impl Client {
         me.relay
             .send_ciphertext(&me.account.mailbox, peer, &wire)
             .await?;
+        if let Some((tag, _)) = change {
+            // A cache write failure must not turn a delivered message into a failed send.
+            if let Ok(db) = self.db() {
+                let _ = Self::cache_look(&db, peer, true, &tag, "");
+            }
+        }
         Ok(())
     }
     // The encrypted message ID is stable across network retries. Relay IDs are untrusted.
     fn receive(db: &Connection, me: &Session, peer: &str, packet: &[u8]) -> Result<bool> {
-        let address = Self::address(db, peer, true)?;
+        let address = Self::address(db, peer)?;
         let Ok(plain) =
             me.account
                 .identity
@@ -275,6 +330,25 @@ impl Client {
             }
             _ => return Ok(false),
         };
+        if let Some(payload) = envelope.look.filter(|s| s.len() <= 2048) {
+            let value: Option<String> = if payload.starts_with('@') {
+                db.query_row(
+                    "SELECT value FROM look_cache WHERE peer=? AND outgoing=0 AND tag=?",
+                    params![peer, payload],
+                    |r| r.get(0),
+                )
+                .optional()?
+            } else {
+                Some(payload)
+            };
+            if let Some(look) = value {
+                Self::cache_look(db, peer, false, &Self::look_tag(&look), &look)?;
+                db.execute(
+                    "INSERT OR REPLACE INTO peer_looks(peer,look) VALUES(?,?)",
+                    params![peer, look],
+                )?;
+            }
+        }
         db.execute("INSERT INTO messages(peer,mid,mine,body,at,state,file,unread,expires) VALUES(?,?,0,? ,?,'received',?,1,?)",params![peer,mid,body,now(),file,now()+7*86400])?;
         Ok(true)
     }
@@ -325,25 +399,24 @@ impl Client {
         let tx = db.transaction()?;
         tx.execute("DELETE FROM pending WHERE expires<=?", [now()])?;
         let packets = {
-            let mut q=tx.prepare("SELECT p.id,p.peer,p.packet,EXISTS(SELECT 1 FROM contacts c WHERE c.peer=p.peer AND c.removed=0),EXISTS(SELECT 1 FROM contacts c WHERE c.peer=p.peer AND c.verified=1) FROM pending p WHERE packet IS NOT NULL ORDER BY p.rowid LIMIT 32")?;
+            let mut q=tx.prepare("SELECT p.id,p.peer,p.packet,EXISTS(SELECT 1 FROM contacts c WHERE c.peer=p.peer AND c.removed=0) FROM pending p WHERE packet IS NOT NULL ORDER BY p.rowid LIMIT 32")?;
             let rows = q.query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, Vec<u8>>(2)?,
                     r.get::<_, bool>(3)?,
-                    r.get::<_, bool>(4)?,
                 ))
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
         let mut added = 0;
-        for (id, peer, packet, exists, verified) in packets {
+        for (id, peer, packet, exists) in packets {
             // Reject unauthenticated data without blocking other senders' queues.
-            if verified {
+            if exists {
                 added += usize::from(Self::receive(&tx, me, &peer, &packet)?);
                 tx.execute("UPDATE pending SET packet=NULL WHERE id=?", [id])?;
-            } else if !exists {
+            } else {
                 added += usize::from(Self::receive_contact_request(&tx, me, &peer, &packet)?);
                 tx.execute("UPDATE pending SET packet=NULL WHERE id=?", [id])?;
             }
@@ -353,6 +426,17 @@ impl Client {
     }
     pub async fn poll(&self) -> Result<usize> {
         let _guard = self.sync.lock().await;
+        // Android's service and WebView can overlap while changing foreground state.
+        let lock = std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.dir.join("poll.lock"))?;
+        match lock.try_lock() {
+            Ok(()) => (),
+            Err(std::fs::TryLockError::WouldBlock) => return Ok(0),
+            Err(std::fs::TryLockError::Error(err)) => return Err(err.into()),
+        }
         let me = self.session()?;
         let cursor = self
             .db()?
@@ -426,6 +510,7 @@ impl Client {
             };
             let envelope = Envelope {
                 mid: Uuid::new_v4(),
+                look: None,
                 content: Content::ContactRequest { display_name },
             };
             let packet = me.account.identity.seal(
@@ -448,7 +533,7 @@ impl Client {
         }
         let pending = {
             let db = self.db()?;
-            let mut q=db.prepare("SELECT m.seq FROM messages m JOIN contacts c ON c.peer=m.peer WHERE m.mine=1 AND m.file IS NULL AND m.state='queued' AND m.expires>? AND c.verified=1 ORDER BY m.seq LIMIT 16")?;
+            let mut q=db.prepare("SELECT m.seq FROM messages m JOIN contacts c ON c.peer=m.peer WHERE m.mine=1 AND m.file IS NULL AND m.state='queued' AND m.expires>? AND c.removed=0 ORDER BY m.seq LIMIT 16")?;
             let rows = q.query_map([now()], |r| r.get::<_, i64>(0))?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };

@@ -1,6 +1,9 @@
+import { MessageCircle, Wallpaper, SlidersHorizontal, HardDrive, Info } from "lucide-react";
+import "./settings-layout.css";
 import { useEffect, useState } from "react";
 import { ArrowLeft, Bell, ChevronRight, ExternalLink, Github, Palette, Puzzle, Server, Bot, ShieldCheck } from "lucide-react";
 import { call, friendly, preview, type Snapshot } from "./api";
+import { ProfileManager } from "./ProfileManager";
 import { UpdatePanel } from "./UpdatePanel";
 import { initial } from "./avatar";
 import { ExportChat, type useChatExport } from "./ChatTools";
@@ -9,7 +12,9 @@ import { version } from "../package.json";
 
 const project = "https://github.com/XQS154921/PrivateChat";
 function NotificationSettings() {
+  const windows = /Windows/i.test(navigator.userAgent);
   const [status, setStatus] = useState("正在检查权限…");
+  const [reminder, setReminder] = useState("");
   const [background, setBackground] = useState<boolean | null>(null);
   useEffect(() => {
     let live = true;
@@ -19,7 +24,7 @@ function NotificationSettings() {
     function check() {
       if (document.hidden) return;
       void call<boolean>("message_notifications", { openSettings: false })
-        .then(enabled => { if (live) setStatus(enabled ? "已开启 · 点击调整声音和横幅" : "点击允许通知并开启横幅或悬浮提醒"); })
+        .then(enabled => { if (live) setStatus(windows ? "打开 Windows 通知设置，管理提示音和横幅" : enabled ? "提示音、振动与横幅" : "点击允许通知，设置提示音、振动和横幅"); })
         .catch(() => { if (live) setStatus("查看系统通知权限"); });
     }
     check();
@@ -37,8 +42,15 @@ function NotificationSettings() {
     {background !== null && <button className="settings-row" role="switch" aria-checked={background}
       onClick={() => void call<boolean>("background_messages", { enabled: !background })
         .then(setBackground).catch(e => setStatus(friendly(e)))}>
-      <Server size={20}/><span>后台收信<small>退到后台时保持收信，会增加耗电。文件传输独立运行。</small></span>
-      <strong>{background ? "已开启" : "已关闭"}</strong>
+      <SlidersHorizontal size={20}/><span>{windows ? "关闭窗口后留在托盘" : "后台收信"}<small>{windows ? "点击托盘图标恢复，右键退出" : "常驻通知，划掉应用后继续收信"}</small></span>
+      <i className="setting-switch" aria-hidden="true"/>
+    </button>}
+    {!windows && background && <button className="settings-row" onClick={() => void call<boolean>("background_messages", {testReminder:true})
+      .then(ok => setReminder(ok ? "已安排，15 秒后提醒。现在可划掉应用测试。" : "请允许消息通知并开启后台收信")).catch(e => setReminder(friendly(e)))}>
+      <Bell size={20}/><span>启用铃声和振动并测试<small role="status">{reminder || "开启后 15 秒发送本机提醒"}</small></span>
+    </button>}
+    {!windows && background && <button className="settings-row" onClick={() => void call("background_messages", {manage:true}).catch(e => setStatus(friendly(e)))}>
+      <ShieldCheck size={20}/><span>后台运行权限<small>管理自启动和后台活动权限</small></span><ChevronRight size={18}/>
     </button>}</>;
 }
 
@@ -49,7 +61,7 @@ export function Settings({ snapshot, remarks, avatar, history, back, customize, 
   avatar: string;
   history: ReturnType<typeof useChatExport>;
   back: () => void;
-  customize: () => void;
+  customize: (part:"skin"|"bubble"|"theme") => void;
   plugins: () => void;
   connect: () => void;
   edit: () => void;
@@ -57,36 +69,74 @@ export function Settings({ snapshot, remarks, avatar, history, back, customize, 
   refresh: () => void;
   refreshing: boolean;
 }) {
+  const tabs = [
+    ["常用", SlidersHorizontal], ["通知", Bell], ["服务器", Server], ["数据", HardDrive], ["关于", Info],
+  ] as const;
+  const [tab, setTab] = useState(() => Math.min(4, Math.max(0, Number(sessionStorage.getItem("settings.tab")) || 0)));
+  const selectTab = (index: number) => {
+    setTab(index);
+    sessionStorage.setItem("settings.tab", String(index));
+  };
   const [selected, setSelected] = useState("");
   const contact = snapshot.contacts.find(c => c.mailboxId === selected);
   const [error, setError] = useState("");
-  return <div className="settings-content">
+  return <div className="settings-content settings-hub">
     <header>
       <button className="icon-button" aria-label="返回" onClick={back}><ArrowLeft size={22}/></button>
       <h1 id="dialog-title">设置</h1>
     </header>
-    <section className="settings-group">
+    <div className="settings-layout">
+      <aside className="settings-side">
       <button className="settings-identity" onClick={snapshot.mailboxId ? edit : connect}>
         <span className="profile-avatar">{avatar ? <img src={avatar} alt="我的头像"/> : initial(snapshot.displayName ?? "我")}</span>
-        <span><strong>{snapshot.displayName ?? "本机设备"}</strong><small>{snapshot.mailboxId ? "编辑个人资料" : "连接服务器后创建个人资料"}</small></span>
+        <span><strong>{snapshot.displayName ?? "本机设备"}</strong><small>{snapshot.mailboxId ? "编辑个人资料" : "连接服务器"}</small></span>
         <ChevronRight size={18}/>
       </button>
-      <button className="settings-row appearance-entry" onClick={customize}>
-        <Palette size={20}/><span>个性化<small>头像、外观、主题色与聊天背景</small></span><ChevronRight size={18}/>
+      <nav aria-label="设置分类">{tabs.map(([title, Icon], i) =>
+        <button key={title} aria-pressed={tab === i} onClick={() => selectTab(i)}>
+          <Icon size={19}/>{title}
+        </button>)}</nav>
+      </aside>
+    <div className="settings-main">
+    <div hidden={tab !== 0}>
+    <h2>个性装扮</h2>
+    <section className="settings-group">
+      <button className="settings-row appearance-entry" onClick={()=>customize("skin")}>
+        <Palette size={20}/><span>主界面皮肤<small>布局、颜色、按钮与皮肤包</small></span><ChevronRight size={18}/>
       </button>
-      {!preview && /Android/i.test(navigator.userAgent) && <NotificationSettings/>}
+      <button className="settings-row" onClick={()=>customize("bubble")}>
+        <MessageCircle size={20}/><span>聊天气泡<small>动态效果、气泡颜色与形状</small></span><ChevronRight size={18}/>
+      </button>
+      <button className="settings-row" onClick={()=>customize("theme")}>
+        <Wallpaper size={20}/><span>聊天背景与外观<small>动态主题、深色模式与头像</small></span><ChevronRight size={18}/>
+      </button>
+    </section>
+    <h2>扩展功能</h2>
+    <section className="settings-group">
       <button className="settings-row" onClick={plugins}>
         <Puzzle size={20}/><span>插件管理<small>导入模板，管理聊天工具</small></span><ChevronRight size={18}/>
       </button>
-      <button className="settings-row" onClick={ai}><Bot size={20}/><span>AI 对话<small>{aiEnabled ? "进入独立对话" : "已关闭 · 可选的独立对话窗口"}</small></span><ChevronRight size={18}/></button>
+      <button className="settings-row" onClick={ai}><Bot size={20}/><span>AI 对话<small>{aiEnabled ? "进入独立对话" : "尚未开启"}</small></span><ChevronRight size={18}/></button>
     </section>
-    <h2>中继服务器</h2>
+    <h2>快速操作</h2>
+    <div className="quick-settings">
+      <button onClick={() => selectTab(1)}><Bell size={20}/>消息提醒</button>
+      <button onClick={() => selectTab(3)}><HardDrive size={20}/>备份与还原</button>
+    </div>
+    </div>
+    <div hidden={tab !== 1}>
+      <h2>通知与后台</h2>
+      <section className="settings-group">
+        {preview ? <div className="settings-row"><Bell size={20}/><span>系统通知<small>请在电脑或手机客户端中设置</small></span></div> : <NotificationSettings/>}
+      </section>
+    </div>
+    <div hidden={tab !== 2}>
+    <h2>当前连接</h2>
     <section className="settings-group">
       <div className="settings-row"><Server size={20}/>
         <span>{snapshot.mailboxId ? (offline ? "连接中断 · 正在重试" : "已配置") : "尚未连接"}
           <small>{snapshot.relayUrl ?? "首次连接需要填写服务器地址"}</small>
-          {snapshot.mailboxId && <small>此设备身份已绑定该中继</small>}
-          {snapshot.pending > 0 && <small>{snapshot.pending} 条密文等待核验</small>}
+          {snapshot.pending > 0 && <small>{snapshot.pending} 条密文待处理</small>}
         </span>
         {snapshot.mailboxId ? <button className="secondary-button" disabled={refreshing} onClick={refresh}>
           {refreshing ? "检查中…" : "检查连接"}
@@ -96,6 +146,9 @@ export function Settings({ snapshot, remarks, avatar, history, back, customize, 
         <ShieldCheck size={20}/><span>服务器管理<small>用管理密码登录，查看和移除成员</small></span><ChevronRight size={18}/>
       </button>}
     </section>
+    </div>
+    {!preview && <ProfileManager snapshot={snapshot} connect={connect} showProfiles={tab === 2} showBackup={tab === 3}/>}
+    <div hidden={tab !== 3}>
     <h2>导出聊天记录</h2>
     <section className="settings-group settings-select">
       <select aria-label="选择要导出的会话" value={selected} onChange={e => setSelected(e.target.value)}
@@ -108,6 +161,9 @@ export function Settings({ snapshot, remarks, avatar, history, back, customize, 
       </select>
       {contact && <ExportChat contact={contact} history={history} remark={remarkFor(remarks, contact.mailboxId)}/>}
     </section>
+    <p>聊天 ZIP 仅供阅读。换设备请使用加密备份，卸载应用会丢失未备份的本机数据。</p>
+    </div>
+    <div hidden={tab !== 4}>
     <h2>设备与项目</h2>
     <section className="settings-group">
       <div className="settings-row"><Server size={20}/><span>设备邮箱 ID<small>{snapshot.mailboxId ?? "尚未创建"}</small></span></div>
@@ -121,6 +177,9 @@ export function Settings({ snapshot, remarks, avatar, history, back, customize, 
       <UpdatePanel/>
       <div className="settings-version"><span>客户端版本</span><strong>{version}</strong></div>
     </section>
-    <p>同一服务器的成员可以看到你的昵称、设备地址和在线状态。身份凭证和聊天记录仅保存在本机。导出包用于阅读，不能恢复设备身份。卸载应用会丢失本机数据。</p>
+    <p>同一服务器的成员可以看到你的昵称、设备地址和在线状态。请妥善保管本机资料和备份密码。</p>
+    </div>
+    </div>
+    </div>
   </div>;
 }

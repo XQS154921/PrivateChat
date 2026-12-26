@@ -89,4 +89,4 @@ This repository does not store or use VPS addresses, passwords, SSH keys, domain
 
 - 要在原有部署上开放注册，请在 `/etc/private-chat-relay/relay.env` 中移除或注释 `RELAY_ENROLLMENT_TOKEN`，然后运行 `sudo systemctl restart private-chat-relay`。安装脚本会保留现有配置。
 - 如要限制注册，请将该变量设为至少 32 字节的随机密钥并重启服务。新用户在连接页面展开「旧版或限制注册的服务器」后填写。此项不会吊销已经注册的设备。
-- 开放注册不会取消信箱的读写凭证或好友核验。每台设备仍有独立身份。升级和切换注册方式时无需删除数据目录。
+- 开放注册不会取消信箱的读写凭证或好友申请。每台设备仍有独立身份。升级和切换注册方式时无需删除数据目录。

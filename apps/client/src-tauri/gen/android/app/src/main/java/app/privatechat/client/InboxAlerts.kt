@@ -31,15 +31,56 @@ object InboxAlerts {
     init { System.loadLibrary("private_chat_client_lib") }
     @JvmStatic private external fun summary(directory: String, background: Boolean): LongArray?
 
+    private fun soundFlag(context: Context) = java.io.File(context.filesDir, "message-sound-v2")
+    fun channelId(context: Context) = if (soundFlag(context).exists()) "chat_sound_v2" else CHANNEL
+
+    // Only an explicit user action opts into a new channel on older installs.
+    fun enableSound(context: Context) {
+        soundFlag(context).createNewFile()
+        channel(context)
+    }
+
+    fun testLater(context: Context) {
+        val app = context.applicationContext
+        main.removeCallbacksAndMessages(TEST_TOKEN)
+        main.postAtTime({
+            val open = PendingIntent.getActivity(app, 0, Intent(app, MainActivity::class.java),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            val notification = NotificationCompat.Builder(app, channelId(app))
+                .setSmallIcon(R.drawable.ic_message_alert)
+                .setContentTitle("Private Chat · 测试提醒")
+                .setContentText("后台提醒已发出，这是本机测试消息。")
+                .setDefaults(NotificationCompat.DEFAULT_ALL)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setContentIntent(open).setAutoCancel(true).build()
+            val manager = app.getSystemService(NotificationManager::class.java)
+            if (manager.areNotificationsEnabled()) manager.notify(4112, notification)
+        }, TEST_TOKEN, android.os.SystemClock.uptimeMillis() + 15000)
+    }
+
+    private val TEST_TOKEN = Any()
+
     private fun channel(context: Context) {
         if (Build.VERSION.SDK_INT >= 26) {
             context.getSystemService(NotificationManager::class.java).createNotificationChannel(
-                NotificationChannel(CHANNEL, "聊天消息", NotificationManager.IMPORTANCE_HIGH)
+                NotificationChannel(channelId(context), if (channelId(context) == CHANNEL) "聊天消息" else "消息铃声与振动", NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = "新消息提示音、振动和横幅"
+                    enableVibration(true)
+                    vibrationPattern = longArrayOf(0, 160, 90, 160)
+                    setSound(android.provider.Settings.System.DEFAULT_NOTIFICATION_URI,
+                        android.media.AudioAttributes.Builder()
+                            .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_INSTANT)
+                            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+                }
             )
         }
     }
 
     fun prepare(activity: Activity) {
+        if (!activity.getSharedPreferences(CHANNEL, Context.MODE_PRIVATE).getBoolean("background", true)) {
+            disabled(activity).createNewFile()
+        }
         channel(activity)
         if (Build.VERSION.SDK_INT >= 33 &&
             activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -51,10 +92,26 @@ object InboxAlerts {
         }
     }
 
-    fun backgroundEnabled(context: Context) =
-        context.getSharedPreferences(CHANNEL, Context.MODE_PRIVATE).getBoolean("background", true)
+    // Service and Activity live in different processes. SharedPreferences caches aren't coherent across them.
+    private fun disabled(context: Context) = java.io.File(context.filesDir, "inbox-disabled")
+    private var visibleLock: java.io.RandomAccessFile? = null
+    fun backgroundEnabled(context: Context) = !disabled(context).exists()
+
+    private fun uiVisible(context: Context): Boolean = runCatching {
+        java.io.RandomAccessFile(java.io.File(context.filesDir, "ui-visible"), "rw").use { file ->
+            val lock = file.channel.tryLock() ?: return@use true
+            lock.release()
+            false
+        }
+    }.getOrDefault(false)
+
+    fun stopLoop() {
+        loop?.cancel(false)
+        loop = null
+    }
 
     fun background(context: Context, enabled: Boolean) {
+        if (enabled) disabled(context).delete() else disabled(context).createNewFile()
         context.getSharedPreferences(CHANNEL, Context.MODE_PRIVATE).edit().putBoolean("background", enabled).apply()
         requested = false
         if (!enabled) {
@@ -65,7 +122,17 @@ object InboxAlerts {
     }
 
     fun ensureLoop(context: Context) {
-        if (loop == null) visible(context, false)
+        if (loop?.isDone == false) return
+        val app = context.applicationContext
+        loop = worker.scheduleWithFixedDelay({
+            if (backgroundEnabled(app)) runCatching { checkInbox(app, true) }
+                .onFailure { android.util.Log.w("PrivateChatInbox", "Worker failed", it) }
+        }, 0, 5, TimeUnit.SECONDS)
+    }
+
+    fun taskRemoved(context: Context) {
+        // Keep the existing foreground service. Reschedule the native poll without a WebView.
+        if (backgroundEnabled(context)) ensureLoop(context)
     }
 
     fun incoming(context: Context) {
@@ -76,10 +143,14 @@ object InboxAlerts {
     // The WebView polls in the foreground. Only the native worker polls when it is hidden.
     fun visible(context: Context, active: Boolean) {
         foreground = active
-        if (active) requested = false
-        loop?.cancel(false)
-        loop = null
-        if (!active && !backgroundEnabled(context)) return
+        stopLoop()
+        visibleLock?.close()
+        visibleLock = null
+        if (!active) return
+        requested = false
+        visibleLock = runCatching {
+            java.io.RandomAccessFile(java.io.File(context.filesDir, "ui-visible"), "rw").also { it.channel.lock() }
+        }.getOrNull()
         val app = context.applicationContext
         loop = worker.scheduleWithFixedDelay({
             runCatching { checkInbox(app, !foreground) }
@@ -94,8 +165,8 @@ object InboxAlerts {
     }
 
     private fun checkInbox(context: Context, background: Boolean) {
-        val (total, newest) = summary(context.dataDir.absolutePath, background) ?: return
-        if (backgroundEnabled(context)) {
+        val (total, newest, account) = summary(context.dataDir.absolutePath, background && !uiVisible(context)) ?: return
+        if (!background && backgroundEnabled(context)) {
             if (foreground && !requested) main.post {
                 if (foreground && !requested && backgroundEnabled(context)) {
                     requested = runCatching {
@@ -113,11 +184,13 @@ object InboxAlerts {
                 }
             }
         }
+        // Only the service owns notification counters while background delivery is enabled.
+        if (!background && backgroundEnabled(context) && requested) return
         val manager = context.getSystemService(NotificationManager::class.java)
         if (!manager.areNotificationsEnabled()) return
         channel(context)
-        if (Build.VERSION.SDK_INT >= 26 && manager.getNotificationChannel(CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE) return
-        val prefs = context.getSharedPreferences(CHANNEL, Context.MODE_PRIVATE)
+        if (Build.VERSION.SDK_INT >= 26 && manager.getNotificationChannel(channelId(context))?.importance == NotificationManager.IMPORTANCE_NONE) return
+        val prefs = context.getSharedPreferences("alerts-$account", Context.MODE_PRIVATE)
         val previous = prefs.getLong("latest", 0)
         val oldCount = prefs.getLong("count", 0)
         if (total == 0L) {
@@ -131,7 +204,7 @@ object InboxAlerts {
         if (newest <= previous && (total == oldCount || manager.activeNotifications.none { it.id == ALERT })) return
         val intent = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val open = PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val notification = NotificationCompat.Builder(context, CHANNEL)
+        val notification = NotificationCompat.Builder(context, channelId(context))
             .setSmallIcon(R.drawable.ic_message_alert)
             .setContentTitle(context.getString(R.string.app_name))
             .setContentText("你有 ${total} 条未读消息")

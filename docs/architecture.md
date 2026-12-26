@@ -7,7 +7,7 @@ The Windows and Android client shares one Rust core for identity, SQLite state, 
 ### Implemented
 
 - Standalone device mailbox enrollment and public PC2 address cards.
-- Manual safety-code verification and pinned one-to-one public keys.
+- Pinned one-to-one public keys.
 - One-shot authenticated HPKE text envelopes; local durable receive/de-duplication before relay ACK; seven-day queued-message expiry.
 - SQLite-only device-local contacts, cursor, messages and file-task state. Retryable local text outbox.
 - Authenticated chunked file/image encryption, multi-device explicit recipients, resumable transfers, durable receive, per-device completion and sender revocation.
@@ -31,20 +31,20 @@ Group conversations or group membership/key updates; Double Ratchet/MLS or forwa
                     ├─ shared Rust client core ─ HTTPS polling ─ self-hosted relay
     Android Tauri ──┘
 
-The relay uses SQLite for mailbox metadata/ciphertext queues and disk for encrypted file chunks. On each client, SQLite is under the OS application-private directory and is intentionally plaintext at rest. Account row includes the identity secret and bearer tokens. Contacts, verification status, local plaintext message history and file descriptors are local-only. The client also keeps reduced previews of newly sent images locally. Chat exports contain one selected conversation and optionally its downloaded attachments. No private signing key or file key is included in the address card or relay request metadata.
+The relay uses SQLite for mailbox metadata/ciphertext queues and disk for encrypted file chunks. On each client, SQLite is under the OS application-private directory and is intentionally plaintext at rest. Account row includes the identity secret and bearer tokens. Contacts, local plaintext message history and file descriptors are local-only. The client also keeps reduced previews of newly sent images locally. Chat exports contain one selected conversation and optionally its downloaded attachments. No private signing key or file key is included in the address card or relay request metadata.
 
 ## Device identity and verification
 
 1. Enrollment returns a random mailbox UUID and distinct random 256-bit read/write bearer tokens. The client generates an X25519 identity key locally. An optional enrollment token is used transiently and is not persisted.
 2. A PC2 card is URL-safe Base64 JSON with versioned relay origin, public mailbox UUID, device public key and display name. It contains no bearer credentials or secret key. A relay-origin mismatch and a public-key change for an existing mailbox are rejected.
-3. Both users compare the same 128-bit-derived, eight-group safety code through another trusted channel. Only an explicit local confirmation pins the key and unlocks sending. This manual check is essential; a copied card by itself is not trust verification.
+3. Adding a card or accepting a request pins the key on first use. The initial identity is not independently authenticated. All existing non-removed contacts are active, regardless of the legacy verification flag.
 4. HPKE auth-mode uses X25519/HKDF-SHA256/ChaCha20-Poly1305. Associated context binds protocol version, both device IDs and keys, and relay origin. Sender identity is authenticated against the pinned contact key.
 5. This is a static-key, one-shot message design, **not** Double Ratchet: it does not provide forward secrecy or post-compromise recovery. Device key replacement requires a manual, out-of-band rebuild/reverification and is not yet supported. No independent cryptographic audit has been done.
 
 ## Message receive and expiry
 
 1. A visible app polls the mailbox frequently after receiving messages and gradually backs off to a 12-second interval while idle. Returning to the app or regaining connectivity triggers an immediate poll. A local sequence cursor and each returned opaque packet are committed transactionally before the cursor advances.
-2. Envelopes from a known, manually verified public key are authenticated/decrypted. Message UUIDs are unique per sender to discard relay redelivery. Unknown contacts remain as encrypted local pending packets until verification or the relay's seven-day expiry.
+2. Envelopes from a pinned public key are authenticated/decrypted. Message UUIDs are unique per sender to discard relay redelivery. For unknown senders only contact requests are processed.
 3. The plaintext conversation row (or encrypted pending packet) is durably committed in SQLite before the local client calls relay ACK. A failed ACK is retried; an already accepted duplicate is idempotently ignored. No ACK means the relay retains the packet until seven days.
 4. Outgoing text has a bounded local queue. A timeout may be retried using the same message UUID; the receiver de-duplicates it. The client never tries to relay an outgoing item after its seven-day deadline. Local history is not automatically synchronized or deleted.
 

@@ -1,0 +1,13 @@
+{
+  "kind": "bubble",
+  "version": 1,
+  "name": "玫瑰晚霞",
+  "effect": "glow",
+  "from": "#a12669",
+  "to": "#974624",
+  "ink": "#ffffff",
+  "incoming": "#ffedee",
+  "incomingInk": "#442538",
+  "radius": 18,
+  "seconds": 8
+}

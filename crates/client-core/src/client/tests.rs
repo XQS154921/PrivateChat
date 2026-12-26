@@ -43,16 +43,6 @@ fn pair(a: &Client, b: &Client) -> (String, String) {
         .unwrap()
         .execute("DELETE FROM contact_requests WHERE direction='out'", [])
         .unwrap();
-    let code = a
-        .snapshot()
-        .unwrap()
-        .contacts
-        .into_iter()
-        .find(|c| c.mailbox_id == bid)
-        .unwrap()
-        .code;
-    a.verify(&bid, &code).unwrap();
-    b.verify(&aid, &code).unwrap();
     (aid, bid)
 }
 async fn pending(client: &Client) -> Vec<crate::RelayMessage> {
@@ -132,8 +122,6 @@ async fn pinned_device_outbox_ack_and_replay_survive_restart() {
         .execute("DELETE FROM contact_requests WHERE direction='out'", [])
         .unwrap();
     let text = "设备之间的秘密文字，不应出现在中继的消息里";
-    assert!(a.queue_text(&bid, text).is_err());
-    assert!(a.verify(&bid, "wrong").is_err());
     assert!(b.add_contact(&invitation, "").is_err());
     let card_bytes = B64
         .decode(invitation.strip_prefix("PC2-").unwrap())
@@ -156,8 +144,6 @@ async fn pinned_device_outbox_ack_and_replay_survive_restart() {
             ""
         )
         .is_err());
-    let code = a.snapshot().unwrap().contacts[0].code.clone();
-    a.verify(&bid, &code).unwrap();
     let seq = a.queue_text(&bid, text).unwrap();
     drop(a);
     let a = Client::open(dir.path().join("a")).unwrap();
@@ -169,13 +155,9 @@ async fn pinned_device_outbox_ack_and_replay_survive_restart() {
     a.poll().await.unwrap();
     let wire = B64.decode(&pending(&b).await[0].ciphertext_b64).unwrap();
     assert!(!wire.windows(text.len()).any(|p| p == text.as_bytes()));
-    assert_eq!(b.poll().await.unwrap(), 0);
-    assert_eq!(b.snapshot().unwrap().pending, 1);
-    assert_eq!(pending(&b).await.len(), 1);
     drop(b);
     let b = Client::open(dir.path().join("b")).unwrap();
     assert_eq!(b.invite().unwrap(), invitation);
-    b.verify(&aid, &code).unwrap();
     assert_eq!(b.poll().await.unwrap(), 1);
     assert!(pending(&b).await.is_empty());
     let me = a.session().unwrap();
@@ -231,20 +213,8 @@ async fn one_sided_card_add_delivers_a_request_the_recipient_can_accept() {
         request.mailbox_id,
         a.session().unwrap().address.id.to_string()
     );
-    let a_contact = a
-        .snapshot()
-        .unwrap()
-        .contacts
-        .into_iter()
-        .find(|c| c.mailbox_id == b.session().unwrap().address.id.to_string())
-        .unwrap();
-    assert_eq!(request.code, a_contact.code);
     b.accept_contact_request(&request.mailbox_id).unwrap();
     assert!(b.snapshot().unwrap().requests.is_empty());
-    assert!(!b.snapshot().unwrap().contacts[0].verified);
-    a.verify(&b.session().unwrap().address.id.to_string(), &request.code)
-        .unwrap();
-    b.verify(&request.mailbox_id, &request.code).unwrap();
     let seq = a
         .queue_text(
             &b.session().unwrap().address.id.to_string(),
@@ -446,17 +416,22 @@ async fn interrupted_multi_chunk_receive_resumes_at_durable_boundary() {
     let path = dir.path().join("input");
     fs::write(&path, &bytes).unwrap();
     let id = a
-        .stage(
+        .stage_with_thumbnail(
             &[bid],
             File::open(&path).unwrap(),
             bytes.len() as u64,
             "photo.jpg".into(),
             true,
+            Some(b"tiny-preview"),
         )
         .unwrap();
     a.run_transfer(&id).await.unwrap();
     b.poll().await.unwrap();
     let offered = file_id(&b, &aid);
+    assert_eq!(
+        b.incoming_thumbnail(&offered).unwrap().unwrap(),
+        b"tiny-preview"
+    );
     fs::write(
         b.dir.join(format!("{offered}.part")),
         &bytes[..crate::FILE_CHUNK_BYTES as usize],
@@ -574,8 +549,7 @@ async fn open_relay_discovers_members_without_trusting_their_keys() {
     );
     assert_eq!(updated.invite, reopened.invite().unwrap());
     let id = b.add_contact(&row.invite, "").unwrap();
-    assert!(!b.snapshot().unwrap().contacts[0].verified);
-    assert!(b.queue_text(&id, "hello").is_err());
+    assert!(b.queue_text(&id, "hello").is_ok());
 }
 
 #[test]
@@ -805,10 +779,10 @@ async fn removing_contact_stops_delivery_but_keeps_history_and_other_recipients(
     assert_eq!(a.snapshot().unwrap().pending, 0);
     assert!(pending(&a).await.is_empty());
     a.add_contact(&b.invite().unwrap(), "").unwrap();
-    assert!(a.queue_text(&bid, "需重新核验").is_err());
     let history = a.history(&bid, None).unwrap();
     assert_eq!(history.len(), 1);
     assert_eq!(history[0].body, "保留");
+    assert!(a.queue_text(&bid, "重新添加").is_ok());
 }
 
 #[tokio::test]
@@ -821,7 +795,6 @@ async fn version_two_contacts_upgrade_and_can_accept_a_new_request_after_removal
         .unwrap();
     drop(a);
     let a = Client::open(dir.path().join("a")).unwrap();
-    assert!(a.snapshot().unwrap().contacts[0].verified);
     a.remove_contact(&bid).unwrap();
     assert!(a.snapshot().unwrap().contacts.is_empty());
     b.remove_contact(&aid).unwrap();
@@ -832,5 +805,105 @@ async fn version_two_contacts_upgrade_and_can_accept_a_new_request_after_removal
     a.accept_contact_request(&bid).unwrap();
     let restored = a.snapshot().unwrap();
     assert_eq!(restored.contacts[0].mailbox_id, bid);
-    assert!(!restored.contacts[0].verified);
+}
+
+#[tokio::test]
+async fn backup_switch_and_restore_preserves_identity_and_files() {
+    let (dir, a, b, _) = devices().await;
+    let (_, bid) = pair(&a, &b);
+    a.queue_text(&bid, "backup-test").unwrap();
+    let photo = format!("{}.received", Uuid::new_v4());
+    let data = vec![42u8; 1024 * 1024 + 21];
+    fs::write(a.dir.join(&photo), &data).unwrap();
+    let profiles = Profiles::open(dir.path().join("b")).unwrap();
+    let start = profiles.current().snapshot().unwrap().mailbox_id;
+    let password = "test-only-passphrase";
+    let mut bytes = Vec::new();
+    a.backup(&mut bytes, password, "{}", true, true).unwrap();
+    assert!(profiles.restore(&bytes[..], "incorrect-password").is_err());
+    assert!(profiles
+        .restore(&bytes[..bytes.len() - 1], password)
+        .is_err());
+    assert_eq!(profiles.current().snapshot().unwrap().mailbox_id, start);
+    assert_eq!(profiles.restore(&bytes[..], password).unwrap(), "{}");
+    let restored = profiles.current();
+    assert_eq!(restored.invite().unwrap(), a.invite().unwrap());
+    assert!(restored.has_messages(&bid).unwrap());
+    assert_eq!(fs::read(restored.dir.join(&photo)).unwrap(), data);
+    assert_eq!(profiles.list().unwrap().len(), 2);
+    assert!(profiles.switch("../a").is_err());
+    let staged = a
+        .stage(
+            std::slice::from_ref(&bid),
+            &b"sample"[..],
+            6,
+            "file.txt".into(),
+            false,
+        )
+        .unwrap();
+    for history in [true, false] {
+        let mut compact = Vec::new();
+        a.backup(&mut compact, password, "{}", history, false)
+            .unwrap();
+        assert!(compact.len() < bytes.len());
+        profiles.restore(&compact[..], password).unwrap();
+        let profile = profiles.current();
+        assert_eq!(profile.has_messages(&bid).unwrap(), history);
+        assert_eq!(profile.snapshot().unwrap().contacts.len(), 1);
+        assert!(!profile.dir.join(&photo).exists());
+        if history {
+            assert_eq!(
+                profile
+                    .file_view(&profile.db().unwrap(), staged.clone())
+                    .unwrap()
+                    .state,
+                "excluded"
+            );
+        }
+        assert!(a.has_messages(&bid).unwrap());
+        assert!(a.dir.join(&photo).exists());
+    }
+    profiles.switch("default").unwrap();
+    assert_eq!(
+        Profiles::open(dir.path().join("b"))
+            .unwrap()
+            .current()
+            .snapshot()
+            .unwrap()
+            .mailbox_id,
+        start
+    );
+}
+
+#[tokio::test]
+async fn decorations_travel_with_authenticated_messages() {
+    let (_dir, a, b, _) = devices().await;
+    let (aid, bid) = pair(&a, &b);
+    let style = r#"{"skin":"blue"}"#;
+    a.set_look(&aid, style.into()).unwrap();
+    let seq = a.queue_text(&bid, "hello").unwrap();
+    a.send_text(seq).await.unwrap();
+    b.poll().await.unwrap();
+    assert_eq!(
+        b.snapshot().unwrap().contacts[0].look.as_deref(),
+        Some(style)
+    );
+    assert!(a.look_update(&bid).unwrap().is_none());
+    a.set_look(&aid, String::new()).unwrap();
+    let seq = a.queue_text(&bid, "bye").unwrap();
+    a.send_text(seq).await.unwrap();
+    b.poll().await.unwrap();
+    assert_eq!(b.snapshot().unwrap().contacts[0].look.as_deref(), Some(""));
+    a.set_look(&aid, style.into()).unwrap();
+    let (_, reference) = a.look_update(&bid).unwrap().unwrap();
+    assert!(reference.starts_with('@'));
+    let seq = a.queue_text(&bid, "back").unwrap();
+    a.send_text(seq).await.unwrap();
+    let reopened = Client::open(&b.dir).unwrap();
+    reopened.poll().await.unwrap();
+    assert_eq!(
+        reopened.snapshot().unwrap().contacts[0].look.as_deref(),
+        Some(style)
+    );
+    assert!(a.look_update(&bid).unwrap().is_none());
 }

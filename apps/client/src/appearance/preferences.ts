@@ -1,7 +1,11 @@
 import { useLayoutEffect, useState } from "react";
 
+import { skins, bubbles, restorePacks, type Pack } from "./skins";
+import "./skins.css";
+import { inkColor, library, presets, type Theme } from "./themes";
+
 export const accents = {
-  blue: ["海蓝", "#215dc1", "#94bcff"],
+  blue: ["海蓝", "#106bce", "#94bcff"],
   jade: ["青竹", "#087465", "#61d9bf"],
   purple: ["鸢尾", "#7541be", "#c8a7ff"],
   rose: ["玫瑰", "#b22e66", "#ff9ec5"],
@@ -10,9 +14,14 @@ export const accents = {
 } as const;
 
 export const modes = { system: "跟随系统", light: "浅色", dark: "深色" };
-export const wallpapers = { dots: "点阵", plain: "纯色", coast: "海岸", dawn: "晨曦" };
+export const wallpapers = { orbit: "星轨", dots: "点阵", plain: "纯色", coast: "海岸", dawn: "晨曦" };
 
 export type Appearance = {
+  shareLook:boolean; showLooks:boolean;
+  skin:string; bubble:string; packs:Pack[];
+  scene: string;
+  custom: Theme[];
+  motion: boolean;
   mode: keyof typeof modes;
   accent: keyof typeof accents;
   wallpaper: keyof typeof wallpapers | "photo";
@@ -21,7 +30,7 @@ export type Appearance = {
 };
 
 const key = "privatechat.appearance.v1";
-export const defaults: Appearance = { mode: "system", accent: "blue", wallpaper: "dots", avatar: "", photo: "" };
+export const defaults: Appearance = { shareLook:true,showLooks:true,skin:skins[0].name, bubble:"", packs:[], scene: "星河列车", custom: [], motion: true, mode: "system", accent: "blue", wallpaper: "orbit", avatar: "", photo: "" };
 
 function validImage(value: unknown) {
   return typeof value === "string" && value.length <= 1_500_000 &&
@@ -35,8 +44,13 @@ function isOption<T extends object>(options: T, value: unknown): value is keyof 
 function load(): Appearance {
   try {
     const data = JSON.parse(localStorage.getItem(key) ?? "{}");
+    const custom = library(data.custom);
     const photo = validImage(data.photo);
     return {
+      shareLook:data.shareLook!==false,showLooks:data.showLooks!==false,
+      skin:typeof data.skin==="string"&&data.skin!=="星雾蓝"?data.skin:defaults.skin, bubble:typeof data.bubble==="string"?data.bubble:"", packs:restorePacks(data.packs),
+      custom, motion: data.motion !== false,
+      scene: data.scene === undefined ? defaults.scene : [...presets, ...custom].some(t => t.name === data.scene) ? data.scene : "",
       mode: isOption(modes, data.mode) ? data.mode : defaults.mode,
       accent: isOption(accents, data.accent) ? data.accent : defaults.accent,
       wallpaper: photo ? "photo" : isOption(wallpapers, data.wallpaper) ? data.wallpaper : defaults.wallpaper,
@@ -53,6 +67,40 @@ export function useAppearance() {
   const [draft, setDraft] = useState<Appearance | null>(null);
   const value = draft ?? saved;
   const { mode, accent, wallpaper, photo } = value;
+  const skin = [...skins,...value.packs].find(p=>p.kind==="skin" && p.name===value.skin);
+  const bubble = [...bubbles,...value.packs].find(p=>p.kind==="bubble" && p.name===value.bubble);
+  useLayoutEffect(()=>{
+    const root=document.documentElement;
+    const vars:Record<string,string>={};
+    root.dataset.photoSkin=skin?.kind==="skin"&&skin.photo?"yes":"no";
+    root.dataset.skin=skin?.kind==="skin"?skin.pattern:"";
+    root.dataset.bubble=bubble?.kind==="bubble"?bubble.effect:"";
+    if(skin?.kind==="skin"){
+      Object.assign(vars,{"--skin-a":skin.tint,"--skin-b":skin.end,"--skin-radius":skin.radius+"px","--skin-button":skin.button+"px","--skin-size":skin.size+"px","--skin-row":skin.spacing+"px","--skin-text":skin.text+"%"});
+      if(skin.photo)vars["--skin-photo"]='url("'+skin.photo+'")';
+      for(const [key,color] of Object.entries(skin.colors)){
+        vars["--skin-"+key]=color;
+        if(["ink","muted","canvas","surface","line","accent","danger"].includes(key)) vars["--"+key]=color;
+      }
+    }
+    if(bubble?.kind==="bubble"){
+      Object.assign(vars,{"--bubble-a":bubble.from,"--bubble-b":bubble.to,"--bubble-text":bubble.ink,"--bubble-in":bubble.incoming,"--bubble-in-text":bubble.incomingInk,"--bubble-radius":bubble.radius+"px","--bubble-speed":bubble.seconds+"s"});
+    }
+    for(const [k,v] of Object.entries(vars))root.style.setProperty(k,v);
+    return ()=>Object.keys(vars).forEach(k=>root.style.removeProperty(k));
+  },[skin,bubble]);
+  const scene = [...presets, ...value.custom].find(t => t.name === value.scene);
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    root.dataset.effect = scene?.effect ?? "";
+    root.dataset.motion = value.motion ? "on" : "off";
+    if (!scene) return;
+    const [a,b,c] = scene.colors;
+    const vars = { "--tone-a": a, "--tone-b": b, "--tone-c": c,
+      "--tone-ink": inkColor(a), "--tone-end": inkColor(c), "--cycle": scene.seconds + "s" };
+    for (const [key,color] of Object.entries(vars)) root.style.setProperty(key,color);
+    return () => Object.keys(vars).forEach(key => root.style.removeProperty(key));
+  }, [scene, value.motion]);
 
   useLayoutEffect(() => {
     const media = matchMedia("(prefers-color-scheme: dark)");
@@ -85,8 +133,16 @@ export function useAppearance() {
     setDraft(null);
   }
 
+  // Build a fresh allowlist from saved values only. Never send an imported photo, name or local preference library.
+  const ownSkin=[...skins,...saved.packs].find(p=>p.kind==="skin" && p.name===saved.skin);
+  const ownBubble=[...bubbles,...saved.packs].find(p=>p.kind==="bubble" && p.name===saved.bubble);
+  const shared=saved.shareLook?JSON.stringify({
+    pattern:ownSkin?.kind==="skin"&&!ownSkin.photo?ownSkin.pattern:undefined,
+    palette:ownSkin?.kind==="skin"?[ownSkin.tint,ownSkin.end]:undefined,
+    bubble:ownBubble?.kind==="bubble"?[ownBubble.from,ownBubble.to,ownBubble.ink,ownBubble.radius,ownBubble.effect,ownBubble.seconds]:undefined,
+  }):"";
   return {
-    value, save,
+    shared, value, save,
     saveAvatar: (avatar: string) => {
       const next = { ...saved, avatar };
       localStorage.setItem(key, JSON.stringify(next));

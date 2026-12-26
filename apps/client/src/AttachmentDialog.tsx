@@ -1,4 +1,4 @@
-import { PictureButton, PictureViewer } from "./Picture";
+import { PictureButton, PictureViewer, type Gallery } from "./Picture";
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { FileLock2, Image, Plus, Send, X } from "lucide-react";
 import { avatarTone, initial } from "./avatar";
@@ -24,14 +24,13 @@ export function AttachmentDialog({ ref, mode, peer, contacts, remarks, onClose, 
   const operation = useRef(false);
   const [phase, setPhase] = useState<"choosing" | "staging" | null>(null);
   const [files, setFiles] = useState<Selection[]>([]);
-  const [picture, setPicture] = useState("");
+  const [picture, setPicture] = useState<Gallery | null>(null);
   const [targets, setTargets] = useState([peer]);
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
   const image = mode === "image";
   const ItemIcon = image ? Image : FileLock2;
-  const verified = contacts.filter(contact => contact.verified);
-  const recipients = verified.filter(contact => targets.includes(contact.mailboxId)).map(contact => contact.mailboxId);
+  const recipients = contacts.filter(contact => image ? contact.mailboxId === peer : targets.includes(contact.mailboxId)).map(contact => contact.mailboxId);
 
   useEffect(() => {
     const node = dialog.current;
@@ -43,18 +42,12 @@ export function AttachmentDialog({ ref, mode, peer, contacts, remarks, onClose, 
     if (ids.length) void call("discard_attachments", { ids }).catch(() => undefined);
   }
 
-  async function view(id: number) {
-    if (operation.current) return;
-    operation.current = true;
-    setError("");
-    setPhase("choosing");
-    try { setPicture(await call<string>("preview_selection", { id, thumbnail: false })); }
-    catch (e) { setError(friendly(e)); }
-    finally { operation.current = false; setPhase(null); }
+  function view(id: number) {
+    if (!operation.current) setPicture({ id, ids: files.map(f => f.id) });
   }
 
   function close() {
-    if (picture) { setPicture(""); return; }
+    if (picture) { setPicture(null); return; }
     if (operation.current) return;
     discard(files.map(file => file.id));
     onClose();
@@ -115,7 +108,7 @@ export function AttachmentDialog({ ref, mode, peer, contacts, remarks, onClose, 
     onCancel={event => { event.preventDefault(); close(); }}>
     {picture ? <>
       <button id="attachment-dialog-title" className="secondary-button" onClick={close}>返回待发送列表</button>
-      <PictureViewer src={picture}/>
+      <PictureViewer gallery={picture}/>
     </> : <>
     <header className="dialog-head">
       <span className="dialog-icon"><ItemIcon size={20} aria-hidden="true"/></span>
@@ -143,10 +136,10 @@ export function AttachmentDialog({ ref, mode, peer, contacts, remarks, onClose, 
           </li>)}
         </ul>}
       </section>
-      <fieldset className="attachment-recipients" disabled={!!phase}>
+      {!image && <fieldset className="attachment-recipients" disabled={!!phase}>
         <legend>收件人</legend>
         <div className="recipient-list">
-          {verified.map(contact => {
+          {contacts.map(contact => {
             const alias = remarkFor(remarks, contact.mailboxId);
             const name = alias || contact.displayName;
             return <label className="recipient-row" key={contact.mailboxId}>
@@ -159,7 +152,7 @@ export function AttachmentDialog({ ref, mode, peer, contacts, remarks, onClose, 
             </label>;
           })}
         </div>
-      </fieldset>
+      </fieldset>}
       <p className="field-help">每项最多 10 GiB，附件会逐项加密。</p>
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="attachment-status" role="status">{status}</div>

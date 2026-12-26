@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "月下萤火",
+  "effect": "stars",
+  "colors": ["#087765", "#71F9D1", "#7755D9"],
+  "seconds": 32
+}

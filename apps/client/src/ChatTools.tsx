@@ -45,7 +45,7 @@ export function ChatTools({ contact, remark, history, demo, working, act, revisi
   history: ReturnType<typeof useChatExport>;
   demo: Message[];
   working: string[];
-  act: (action: Action, file: FileView) => Promise<void>;
+  act: (action: Action, file: FileView, gallery?: Message[]) => Promise<void>;
   revision: number;
 }) {
   const [tab, setTab] = useState<"search" | "files" | "export">("search");
@@ -101,7 +101,7 @@ export function ChatTools({ contact, remark, history, demo, working, act, revisi
         {!loading && !error && !items.length && <p>{query ? "没有匹配结果" : filesOnly ? "这个会话还没有文件" : "暂无聊天记录"}</p>}
         {items.map(m => <article key={m.seq}>
           <small>{m.mine ? "我" : displayName} · {new Date(m.at * 1000).toLocaleString("zh-CN")}</small>
-          {m.file ? <AttachmentCard message={m} working={working.includes(m.file.id)} act={act}/> : <p>{m.body}</p>}
+          {m.file ? <AttachmentCard gallery={items} message={m} working={working.includes(m.file.id)} act={act}/> : <p>{m.body}</p>}
         </article>)}
         {loading && <p role="status">正在查找…</p>}
         {older && !loading && items.length > 0 && <button className="text-button" onClick={() => {

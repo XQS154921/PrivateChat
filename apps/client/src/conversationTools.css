@@ -36,10 +36,15 @@
 .attachment-selection .picture-button img { object-fit: cover; }
 .picture-dialog { width: min(100%, 920px); max-height: 94dvh; }
 .picture-viewer { position: relative; background: #101622; color: white; }
-.picture-scroll { max-height: 72dvh; overflow: auto; overscroll-behavior: contain; }
-.picture-scroll img { display: block; max-width: 100%; max-height: 72dvh; margin: auto; object-fit: contain; }
-.picture-scroll .enlarged { max-width: none; max-height: none; width: 200%; }
-.picture-zoom { position: absolute; right: 12px; top: 12px; display: flex; align-items: center; gap: 6px; border-radius: 12px; background: #101622ce; padding: 0 12px; min-height: 44px; color: white; border: 1px solid #ffffff80; font-size: .82rem; }
+.picture-scroll { display: flex; align-items: center; justify-content: center; height: clamp(150px, 72dvh, calc(100dvh - 175px)); overflow: hidden; touch-action: none; user-select: none; overscroll-behavior: contain; cursor: zoom-in; }
+.picture-scroll img { display: block; flex: none; max-width: 100%; max-height: 100%; width: auto; height: auto; pointer-events: none; }
+.picture-scroll[data-zoomed=true] { cursor: grab; }
+.picture-scroll[data-zoomed=true]:active { cursor: grabbing; }
+.picture-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 2px; padding: 4px; color: #f2f6ff; background: #192234; font: 13px system-ui; font-variant-numeric: tabular-nums; }
+.picture-controls span { min-width: 43px; text-align: center; }
+.picture-controls button { display: grid; place-items: center; color: inherit; width: clamp(32px, 9vw, 42px); height: 40px; padding: 0; background: transparent; border-radius: 10px; }
+.picture-controls button:enabled:hover { background: #ffffff24; }
+.picture-controls button:disabled { opacity: .38; }
 @media (max-width: 370px) {
   .chat-tabs svg { display: none; }
   .topbar-actions .toolbar-button { display: none; }

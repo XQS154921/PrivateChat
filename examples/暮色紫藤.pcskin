@@ -1,0 +1,19 @@
+{
+  "kind": "skin",
+  "version": 1,
+  "name": "暮色紫藤",
+  "pattern": "stars",
+  "tint": "#7554bf",
+  "end": "#df76b3",
+  "radius": 18,
+  "button": 16,
+  "size": 44,
+  "spacing": 78,
+  "text": 100,
+  "colors": {
+    "primary": "#7352bf",
+    "primaryText": "#ffffff",
+    "badge": "#bc3479",
+    "send": "#7040b6"
+  }
+}
