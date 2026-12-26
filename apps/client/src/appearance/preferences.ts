@@ -30,7 +30,7 @@ export type Appearance = {
 };
 
 const key = "privatechat.appearance.v1";
-export const defaults: Appearance = { shareLook:true,showLooks:true,skin:skins[0].name, bubble:"", packs:[], scene: "星河列车", custom: [], motion: true, mode: "system", accent: "blue", wallpaper: "orbit", avatar: "", photo: "" };
+export const defaults: Appearance = { shareLook:true,showLooks:true,skin:skins[0].name, bubble:bubbles[1].name, packs:[], scene: "星河列车", custom: [], motion: true, mode: "system", accent: "blue", wallpaper: "orbit", avatar: "", photo: "" };
 
 function validImage(value: unknown) {
   return typeof value === "string" && value.length <= 1_500_000 &&
@@ -48,7 +48,7 @@ function load(): Appearance {
     const photo = validImage(data.photo);
     return {
       shareLook:data.shareLook!==false,showLooks:data.showLooks!==false,
-      skin:typeof data.skin==="string"&&data.skin!=="星雾蓝"?data.skin:defaults.skin, bubble:typeof data.bubble==="string"?data.bubble:"", packs:restorePacks(data.packs),
+      skin:typeof data.skin==="string"&&data.skin!=="星雾蓝"?data.skin:defaults.skin, bubble:typeof data.bubble==="string" && (data.bubble || data.followThemeBubble===true) ? data.bubble : defaults.bubble, packs:restorePacks(data.packs),
       custom, motion: data.motion !== false,
       scene: data.scene === undefined ? defaults.scene : [...presets, ...custom].some(t => t.name === data.scene) ? data.scene : "",
       mode: isOption(modes, data.mode) ? data.mode : defaults.mode,
@@ -128,7 +128,7 @@ export function useAppearance() {
   }, [wallpaper, photo]);
 
   function save() {
-    localStorage.setItem(key, JSON.stringify(value));
+    localStorage.setItem(key, JSON.stringify({...value, followThemeBubble:value.bubble===""}));
     setSaved(value);
     setDraft(null);
   }
@@ -145,7 +145,7 @@ export function useAppearance() {
     shared, value, save,
     saveAvatar: (avatar: string) => {
       const next = { ...saved, avatar };
-      localStorage.setItem(key, JSON.stringify(next));
+      localStorage.setItem(key, JSON.stringify({...next, followThemeBubble:next.bubble===""}));
       setSaved(next);
     },
     discard: () => setDraft(null),
