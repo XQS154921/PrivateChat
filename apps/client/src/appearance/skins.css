@@ -128,3 +128,5 @@
   :root[data-motion=on] .main-panel[data-peer-bubble=glow] .theirs .text-bubble { animation:bubble-flow var(--peer-speed) ease-in-out infinite alternate; }
   :root[data-motion=on] .main-panel[data-peer-bubble=sparkle] .theirs .text-bubble::before { animation:bubble-spark var(--peer-speed) linear infinite; }
 }
+
+.pack-editor .art-credit { display:block; margin:6px 0 10px; color:var(--muted); line-height:1.5; }

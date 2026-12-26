@@ -7,13 +7,13 @@
 .home-scene .scene-glow { width:80%; aspect-ratio:1; left:10%; bottom:8%; background:radial-gradient(ellipse,#ffdec958,transparent 70%); }
 :root[data-skin=stars] .scene-art {
   inset:30% 0 -12%; background:url("./christmas.png") center top/auto 111% no-repeat;
-  filter:drop-shadow(0 0 12px #ffbdd15e);
+  /* Keep the static portrait in the base layer beneath the animated snow. */
 }
 :root[data-skin=stars] .scene-snow {
-  inset:-120px -70px 0; opacity:.85;
+  inset:-120px 0 0; opacity:.85;
   background:radial-gradient(circle at 18px 23px,#fff 1.3px,transparent 2px) 0 0/115px 120px,
-    radial-gradient(circle at 53px 12px,#fff5d2aa 1px,transparent 2.3px) 0 0/84px 71px,
-    radial-gradient(circle at 14px 53px,#ffeab4bb .7px,transparent 3px) 0 0/145px 89px;
+    radial-gradient(circle at 53px 12px,#fff5d2aa 1px,transparent 2.3px) 0 0/84px 60px,
+    radial-gradient(circle at 14px 53px,#ffeab4bb .7px,transparent 3px) 0 0/145px 120px;
 }
 :root[data-skin=wave] .home-scene { background:linear-gradient(transparent 8%,#59c4c740 37%,#f8d4a988 65%,#206989); }
 :root[data-skin=wave] .scene-art { inset:25% 0 0; background:url("./bay.svg") center bottom/100% 100% no-repeat; }
@@ -26,12 +26,12 @@
 :root[data-skin] .sidebar .contact-item { background:color-mix(in srgb,var(--skin-sidebar,var(--surface)) 84%,transparent); }
 :root[data-skin] .sidebar .sidebar-empty { background:color-mix(in srgb,var(--surface) 90%,transparent); border-radius:20px; }
 :root[data-skin] .sidebar .contact-list { position:relative; }
-@keyframes snow-drift { to { background-position: -115px 240px,84px 213px,-145px 178px; } }
+@keyframes snow-drift { to { transform:translateY(120px); } }
 @keyframes harbor-float { 0% { transform:translate(-45%,1px) rotate(-4deg); } 45% { transform:translate(0,-5px) rotate(3deg); } 100% { transform:translate(55%,2px) rotate(-2deg); } }
 @keyframes water-shine { to { transform:translateX(11%); opacity:.24; } }
 @keyframes sky-glow { to { transform:translate(10%,-8%) scale(1.2); opacity:.55; } }
 @media(prefers-reduced-motion:no-preference) {
-  :root[data-motion=on][data-skin=stars] .scene-snow { animation:snow-drift 15s linear infinite; }
+  :root[data-motion=on][data-skin=stars] .scene-snow { animation:snow-drift 9s linear infinite; }
   :root[data-motion=on][data-skin=wave] .scene-boat { animation:harbor-float 12s ease-in-out infinite alternate; }
   :root[data-motion=on][data-skin=wave] .scene-ripples { animation:water-shine 5s ease-in-out infinite alternate; }
   :root[data-motion=on] .scene-glow { animation:sky-glow 7s ease-in-out infinite alternate; }

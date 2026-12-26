@@ -12,6 +12,7 @@ export function useAppPresence() {
   const [foreground, setForeground] = useState(() => !document.hidden && document.hasFocus());
   useEffect(() => {
     const update = () => {
+      document.documentElement.toggleAttribute("data-hidden", document.hidden);
       setVisible(!document.hidden);
       setForeground(!document.hidden && document.hasFocus());
     };

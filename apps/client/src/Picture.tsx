@@ -45,13 +45,25 @@ export function PictureViewer({ gallery }: { gallery: Gallery }) {
   const [view, setView] = useState(fit);
   const stage = useRef<HTMLDivElement>(null);
   const photo = useRef<HTMLImageElement>(null);
-  const drag = useRef<{ pointer: number; x: number; y: number; start: typeof fit } | null>(null);
+  type Point = { x: number; y: number };
+  const fingers = useRef(new Map<number, Point>());
+  const gesture = useRef<{ center: Point; distance: number; start: typeof fit; swipe: boolean } | null>(null);
+  function measure() {
+    const [a,b] = fingers.current.values();
+    if (!b) return { center: a, distance: 0 };
+    return { center: { x:(a.x+b.x)/2, y:(a.y+b.y)/2 }, distance:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y)) };
+  }
+  function release(pointer: number) {
+    if (!fingers.current.delete(pointer)) return;
+    gesture.current = fingers.current.size ? { ...measure(), start:view, swipe:false } : null;
+  }
   const wheel = useRef({ distance: 0, time: 0, switched: false });
   const current = loaded?.id === id ? loaded : undefined;
   const count = ids.length;
 
   useEffect(() => {
     let active = true;
+    setLoaded(undefined);
     call<string>(typeof id === "string" ? "preview_image" : "preview_selection", { id, thumbnail: false })
       .then(url => { if (active) setLoaded({ id, url }); })
       .catch(() => { if (active) setLoaded({ id }); });
@@ -63,7 +75,7 @@ export function PictureViewer({ gallery }: { gallery: Gallery }) {
     function move(step: number) {
       const next = Math.min(count - 1, Math.max(0, index + step));
       if (next === index) return;
-      drag.current = null;
+      fingers.current.clear(); gesture.current = null;
       setView(fit);
       setIndex(next);
     }
@@ -87,7 +99,7 @@ export function PictureViewer({ gallery }: { gallery: Gallery }) {
       e.preventDefault();
       const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? node.clientHeight : 1;
       if (Math.abs(e.deltaX) > Math.abs(e.deltaY) && !e.ctrlKey) {
-        if (drag.current) return;
+        if (gesture.current) return;
         if (node.dataset.zoomed === "true") {
           setView(v => constrain({ ...v, x: v.x - e.deltaX * unit, y: v.y - e.deltaY * unit }));
           return;
@@ -133,23 +145,35 @@ export function PictureViewer({ gallery }: { gallery: Gallery }) {
     <div className="picture-scroll" ref={stage} data-zoomed={view.scale > 1}
       onDoubleClick={e => view.scale > 1 ? setView(fit) : actions.current.zoom(2, e.nativeEvent)}
       onPointerDown={e => {
-        if (e.button !== 0 || !e.isPrimary) return;
+        if (e.button !== 0 || fingers.current.size >= 2) return;
         e.currentTarget.setPointerCapture(e.pointerId);
-        drag.current = { pointer: e.pointerId, x: e.clientX, y: e.clientY, start: view };
+        fingers.current.set(e.pointerId, {x:e.clientX, y:e.clientY});
+        gesture.current = { ...measure(), start:view, swipe:fingers.current.size === 1 && view.scale === 1 };
       }}
       onPointerMove={e => {
-        const d = drag.current;
-        if (!d || d.pointer !== e.pointerId || d.start.scale === 1) return;
-        setView(actions.current.constrain({ ...d.start, x: d.start.x + e.clientX - d.x, y: d.start.y + e.clientY - d.y }));
+        const g = gesture.current;
+        if (!g || !fingers.current.has(e.pointerId)) return;
+        fingers.current.set(e.pointerId, {x:e.clientX,y:e.clientY});
+        if (g.swipe) return;
+        const {center,distance} = measure();
+        const scale = g.distance ? Math.min(12,Math.max(1,g.start.scale*distance/g.distance)) : g.start.scale;
+        const r = e.currentTarget.getBoundingClientRect();
+        const ratio = scale/g.start.scale;
+        const cx = r.left+r.width/2, cy = r.top+r.height/2;
+        setView(actions.current.constrain({ scale,
+          x:center.x-cx-(g.center.x-cx-g.start.x)*ratio,
+          y:center.y-cy-(g.center.y-cy-g.start.y)*ratio }));
       }}
       onPointerUp={e => {
-        const d = drag.current;
-        drag.current = null;
-        if (!d || d.pointer !== e.pointerId || d.start.scale !== 1) return;
-        const dx = e.clientX - d.x;
-        if (Math.abs(dx) > Math.max(48, Math.abs(e.clientY - d.y) * 1.4)) actions.current.move(-Math.sign(dx));
+        const g = gesture.current;
+        if (!fingers.current.has(e.pointerId)) return;
+        release(e.pointerId);
+        if (!g?.swipe) return;
+        const dx = e.clientX - g.center.x;
+        if (Math.abs(dx) > Math.max(48, Math.abs(e.clientY - g.center.y) * 1.4)) actions.current.move(-Math.sign(dx));
       }}
-      onLostPointerCapture={() => { drag.current = null; }}>
+      onPointerCancel={e => release(e.pointerId)}
+      onLostPointerCapture={e => release(e.pointerId)}>
       {!current ? <span role="status">正在加载图片…</span> : !current.url ? <span role="alert">无法显示这张图片</span> :
         <img key={id} ref={photo} draggable={false} src={current.url} alt="图片预览"
           style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }}

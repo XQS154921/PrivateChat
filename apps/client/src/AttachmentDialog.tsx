@@ -104,7 +104,7 @@ export function AttachmentDialog({ ref, mode, peer, contacts, remarks, onClose, 
     }
   }
 
-  return <dialog ref={dialog} className="dialog attachment-dialog" aria-labelledby="attachment-dialog-title"
+  return <dialog ref={dialog} className={picture ? "dialog attachment-dialog picture-dialog" : "dialog attachment-dialog"} aria-labelledby="attachment-dialog-title"
     onCancel={event => { event.preventDefault(); close(); }}>
     {picture ? <>
       <button id="attachment-dialog-title" className="secondary-button" onClick={close}>返回待发送列表</button>

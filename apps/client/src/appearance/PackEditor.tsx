@@ -71,6 +71,8 @@ export function PackEditor({kind,preferences,contacts,onSent}:{
         <i style={{background:p.kind==="skin"?(p.photo?'url("'+p.photo+'") center/cover':"linear-gradient(125deg,"+p.tint+","+p.end+")"):"linear-gradient(125deg,"+p.from+","+p.to+")"}}>{p===current&&<Check size={17}/>}</i>{p.name}
       </button>)}
     </div>
+    {current?.kind === "skin" && current.pattern === "stars" && !current.photo &&
+      <small className="art-credit">「白龙娘·圣诞来信」插画作者 · ZipZipPipe</small>}
     <div className="pack-actions">
       <button className="secondary-button" disabled={busy} onClick={()=>input.current?.click()}><FileUp size={16}/>导入</button>
       {current?.kind==="skin" && <button className="secondary-button" disabled={busy} onClick={()=>image.current?.click()}><ImagePlus size={16}/>背景图</button>}

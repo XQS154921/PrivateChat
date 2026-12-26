@@ -29,12 +29,22 @@
 .history-results small { display: block; color: var(--muted); margin-bottom: 6px; }
 .history-results > p, .chat-tools .settings-export { font-size: .86rem; color: var(--muted); line-height: 1.6; overflow-wrap: anywhere; }
 .chat-tools .settings-export { overflow: auto; }
-.picture-button { display: grid; place-items: center; padding: 0; border: 0; border-radius: 10px; background: var(--canvas); color: var(--accent); overflow: hidden; }
+.picture-button { display: grid; grid-template: minmax(0,1fr) / minmax(0,1fr); place-items: center; padding: 0; border: 0; border-radius: 10px; background: var(--canvas); color: var(--accent); overflow: hidden; }
 .attachment .picture-button { width: 100%; height: clamp(132px, 32vw, 208px); }
 .picture-button img { width: 100%; height: 100%; min-width: 0; min-height: 0; object-fit: contain; }
 .attachment-selection .picture-button { flex: none; width: 48px; height: 48px; }
-.attachment-selection .picture-button img { object-fit: cover; }
-.picture-dialog { width: min(100%, 920px); max-height: 94dvh; }
+.attachment-selection .picture-button img { object-fit: contain; }
+.modal-backdrop .dialog.picture-dialog, dialog.attachment-dialog.picture-dialog[open] {
+  display:flex; flex-direction:column; width:min(100%, 1200px); height:94dvh;
+  max-height:100%; overflow:hidden; padding:0;
+}
+dialog.attachment-dialog.picture-dialog[open] { max-height:94dvh; width:min(96vw,1200px); }
+.picture-dialog .dialog-head { flex:none; padding:8px 14px; align-items:center; }
+.picture-dialog .dialog-head p, .picture-dialog .dialog-icon { display:none; }
+.picture-dialog .picture-viewer { flex:1; min-height:0; display:flex; flex-direction:column; }
+.picture-dialog .picture-scroll { flex:1; min-height:0; height:auto; }
+.picture-dialog .picture-controls { flex:none; }
+.picture-dialog .picture-scroll img { object-fit:contain; }
 .picture-viewer { position: relative; background: #101622; color: white; }
 .picture-scroll { display: flex; align-items: center; justify-content: center; height: clamp(150px, 72dvh, calc(100dvh - 175px)); overflow: hidden; touch-action: none; user-select: none; overscroll-behavior: contain; cursor: zoom-in; }
 .picture-scroll img { display: block; flex: none; max-width: 100%; max-height: 100%; width: auto; height: auto; pointer-events: none; }

@@ -73,14 +73,14 @@
     radial-gradient(ellipse at 84% 82%,color-mix(in srgb,var(--tone-c) 56%,#0a153d),transparent 70%),#09132d;
 }
 :root[data-effect=stars] :is(.main-panel,.appearance-preview)::before {
-  background:url("./stars.svg"); animation-name:orbit-drift;
+  inset:0 -32px -24px 0; background:url("./stars.svg"); animation:orbit-drift calc(var(--cycle) / 4) linear infinite alternate;
 }
 :root[data-effect=stars] :is(.main-panel,.appearance-preview)::after {
   background:linear-gradient(154deg,transparent 38%,var(--tone-b) 50%,transparent 58%);
   mask-image:radial-gradient(ellipse,black 12%,transparent 69%);
-  opacity:.45; scale:1.6; animation-name:glow; animation-direction:alternate;
+  opacity:.45; animation-name:glow; animation-direction:alternate;
 }
-@keyframes orbit-drift { to {background-position:320px -240px} }
+@keyframes orbit-drift { to {transform:translate(-32px,-24px)} }
 
 :root[data-effect=petals] :is(.main-panel,.appearance-preview)::before,
 :root[data-effect=petals] :is(.main-panel,.appearance-preview)::after {
@@ -109,4 +109,8 @@
 @media (prefers-reduced-motion:reduce) {
   .motion-note { display:block; color:var(--muted); }
   :is(.main-panel,.appearance-preview)::before, :is(.main-panel,.appearance-preview)::after { animation:none!important; }
+}
+
+:root[data-hidden] *, :root[data-hidden] *::before, :root[data-hidden] *::after {
+  animation-play-state:paused!important;
 }
