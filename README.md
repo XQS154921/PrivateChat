@@ -2,6 +2,8 @@
 
 [中文技术交接与验收手册](docs/handover.md)
 
+「白龙娘·圣诞来信」[圣诞白龙娘插画](apps/client/src/appearance/christmas.png)作者为 **ZipZipPipe**。感谢她的创作。
+
 A self-hosted Rust relay and shared Rust client core for a Tauri 2 Windows/Android messenger. The client includes encrypted one-to-one messaging, incoming contact requests, local SQLite state, and targeted resumable encrypted file delivery. It is an early release, not independently audited or suitable for high-risk communications.
 
 ## 一键部署聊天服务器
@@ -107,4 +109,8 @@ The relay limits active file reservation to 12 GiB by default (configurable with
 
 ## License
 
-MIT
+The project code is licensed under MIT.
+
+「白龙娘·圣诞来信」中的插画由 **ZipZipPipe** 创作，相关权利归原权利人所有。项目的 MIT 许可证不涵盖该插画。如需使用、修改或分发插画，请向权利人确认授权。
+
+The Christmas white dragon illustration by **ZipZipPipe** (`apps/client/src/appearance/christmas.png`) is excluded from the MIT license. Please check with the rights holder before reusing it.
