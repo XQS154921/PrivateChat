@@ -26,12 +26,13 @@ type Props = {
   onDevice: () => void;
   onPlugins: () => void;
   onAdd: () => void;
+  onGroup: () => void;
   onRequest: (peer: string, accept: boolean) => void;
   remarks: ContactRemarks;
 };
 
 export function InboxSidebar({
-  pins, drafts, directory, busy, onAddMember, snapshot, peer, view, query, onSelectView, onSearch, onOpenChat, onContactTools, avatar, onDevice, onPlugins, onAdd, onRequest, remarks,
+  pins, drafts, directory, busy, onAddMember, snapshot, peer, view, query, onSelectView, onSearch, onOpenChat, onContactTools, avatar, onDevice, onPlugins, onGroup, onAdd, onRequest, remarks,
 }: Props) {
   const searchInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -54,7 +55,7 @@ export function InboxSidebar({
   const [filter, setFilter] = useState("全部");
   const unread = snapshot.contacts.filter(c => c.unread).length;
   const contacts = snapshot.contacts
-    .filter(c => isContacts || filter === "全部" || (filter === "未读" ? c.unread : drafts[c.mailboxId]?.trim()))
+    .filter(c => isContacts || filter === "全部" || (filter === "群聊" ? c.members?.length : filter === "未读" ? c.unread : drafts[c.mailboxId]?.trim()))
     .map(contact => {
       const alias = remarkFor(remarks, contact.mailboxId);
       return { contact, alias, name: alias || contact.displayName };
@@ -90,6 +91,7 @@ export function InboxSidebar({
 
           <h1>{title}</h1>
         </div>
+        {configured && !preview && <button type="button" className="start-group" onClick={onGroup}><UsersRound size={17}/>建群</button>}
         <button className="icon-button add-button" type="button" aria-label="添加联系人" title="添加联系人" onClick={onAdd}>
           <Plus size={22} aria-hidden="true"/>
         </button>
@@ -107,20 +109,21 @@ export function InboxSidebar({
           onClick={() => onSearch("")}><X size={16} aria-hidden="true"/></button>}
       </div>
       {!isContacts && <div className="inbox-tabs">
-        {["全部","未读","草稿"].map(label => <button key={label} aria-pressed={filter === label}
+        {["全部","未读","群聊","草稿"].map(label => <button key={label} aria-pressed={filter === label}
           onClick={() => setFilter(label)}>{label}{label === "未读" && unread > 0 && " " + unread}</button>)}
       </div>}
       <div className="contact-list">
-        {snapshot.requests.length > 0 && <section className="friend-requests" aria-label="好友申请">
-          <div className="friend-requests-title"><UserPlus size={16} aria-hidden="true"/><span>好友申请</span><b>{snapshot.requests.length}</b></div>
+        {snapshot.requests.length > 0 && <section className="friend-requests" aria-label="申请与邀请">
+          <div className="friend-requests-title"><UserPlus size={16} aria-hidden="true"/><span>申请与邀请</span><b>{snapshot.requests.length}</b></div>
           {snapshot.requests.map(request => <div className="friend-request" key={request.mailboxId}>
             <div className="friend-request-name">
               <span className={`avatar ${avatarTone(request.mailboxId)}`} aria-hidden="true">{initial(request.displayName)}</span>
               <strong>{request.displayName}</strong>
             </div>
-            <p>请确认你认识对方。</p>
+            {request.members?.length ? <details className="group-list"><summary>{request.members[0]} 邀请你加入群聊 · 名单 {request.members.length} 人</summary>
+              {request.members.map(n => <div key={n}>{n}</div>)}<p>确认名单后再加入。群消息将发给名单中的所有设备，含尚未接受邀请的设备。</p></details> : <p>请确认你认识对方。</p>}
             <div className="request-actions">
-              <button className="request-accept" onClick={() => onRequest(request.mailboxId, true)}>接受申请</button>
+              <button className="request-accept" onClick={() => onRequest(request.mailboxId, true)}>{request.members?.length ? "加入群聊" : "接受申请"}</button>
               <button className="request-reject" onClick={() => onRequest(request.mailboxId, false)}>忽略</button>
             </div>
           </div>)}
@@ -137,11 +140,11 @@ export function InboxSidebar({
           const selected = peer === contact.mailboxId;
           const time = contact.time > 0 && (day(contact.time) === "今天" ? clock(contact.time) : day(contact.time));
           const draft = drafts[contact.mailboxId]?.trim();
-          const detail = isContacts ? "加密聊天" : draft ? <><b className="draft-label">[草稿] </b>{draft}</> : contact.last || "暂无消息";
+          const detail = isContacts ? (contact.members?.length ? "群聊 · " + contact.members.length + " 人名单" : "加密聊天") : draft ? <><b className="draft-label">[草稿] </b>{draft}</> : contact.last || "暂无消息";
           return <button type="button" className={`contact-item${selected ? " active" : ""}`}
             aria-current={selected ? "true" : undefined} key={contact.mailboxId} onClick={() => onOpenChat(contact.mailboxId)}
             onContextMenu={e => { e.preventDefault(); onContactTools(contact.mailboxId); }}>
-            <span className={`avatar ${avatarTone(contact.mailboxId)}`} aria-hidden="true">{initial(name)}</span>
+            <span className={`avatar ${avatarTone(contact.mailboxId)}`} aria-hidden="true">{contact.members?.length ? <UsersRound size={22}/> : initial(name)}</span>
             <span className="contact-lines">
               <strong>{!isContacts && pins.includes(contact.mailboxId) && <Pin size={13} aria-label="置顶"/>} {name}</strong>
               <span>{alias && `原名：${contact.displayName} · `}{detail}</span>

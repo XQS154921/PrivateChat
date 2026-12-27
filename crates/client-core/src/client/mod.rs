@@ -4,6 +4,7 @@ mod profiles;
 pub use profiles::{ProfileInfo, Profiles};
 mod export;
 mod files;
+mod groups;
 mod messages;
 use crate::{
     crypto::{Address, Identity},
@@ -101,6 +102,8 @@ struct Card {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerMember {
+    #[serde(skip)]
+    address: Address,
     pub mailbox_id: String,
     pub display_name: String,
     pub online: bool,
@@ -109,6 +112,7 @@ pub struct ServerMember {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Contact {
+    pub members: Vec<String>,
     pub mailbox_id: String,
     pub display_name: String,
     pub last: String,
@@ -119,6 +123,7 @@ pub struct Contact {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContactRequest {
+    pub members: Vec<String>,
     pub mailbox_id: String,
     pub display_name: String,
     pub time: i64,
@@ -238,7 +243,10 @@ impl Client {
             _ => return Err(Error::Input("客户端数据库版本较新，请更新本机应用")),
         }
         db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS peer_looks(peer TEXT PRIMARY KEY, look TEXT NOT NULL);
+            "CREATE TABLE IF NOT EXISTS rooms(peer TEXT PRIMARY KEY,roster TEXT NOT NULL,status INTEGER NOT NULL,created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS room_early(room TEXT, sender TEXT, mid TEXT, body TEXT, expires INTEGER, PRIMARY KEY(room,sender,mid));
+CREATE TABLE IF NOT EXISTS room_sent(seq INTEGER REFERENCES messages(seq) ON DELETE CASCADE,recipient TEXT,PRIMARY KEY(seq,recipient));
+CREATE TABLE IF NOT EXISTS peer_looks(peer TEXT PRIMARY KEY, look TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS look_cache(peer TEXT, outgoing INTEGER, tag TEXT, value TEXT, PRIMARY KEY(peer,outgoing,tag));
              CREATE INDEX IF NOT EXISTS incoming_unread ON messages(seq) WHERE unread=1 AND mine=0",
         )?;
@@ -360,6 +368,7 @@ impl Client {
                     },
                 };
                 members.push(ServerMember {
+                    address: card.address,
                     mailbox_id: member.id,
                     display_name,
                     online: member.online,
@@ -423,6 +432,7 @@ impl Client {
     pub fn remove_contact(&self, peer: &str) -> Result<()> {
         let mut db = self.db()?;
         let tx = db.transaction()?;
+        tx.execute("UPDATE rooms SET status=-1 WHERE peer=?", [peer])?;
         let active = self.transfers.lock().map_err(|_| Error::Interrupted)?;
         for id in active.keys() {
             if tx.query_row(
@@ -529,6 +539,7 @@ impl Client {
         while let Some(r) = rows.next()? {
             let mailbox_id: String = r.get(0)?;
             contacts.push(Contact {
+                members: Self::room_names(&db, &mailbox_id)?,
                 mailbox_id,
                 display_name: r.get(1)?,
                 last: r.get::<_, Option<_>>(2)?.unwrap_or_default(),
@@ -563,9 +574,21 @@ impl Client {
                     .map_err(|_| Error::Input("无效的好友申请"))?,
             };
             requests.push(ContactRequest {
+                members: vec![],
                 mailbox_id,
                 display_name,
                 time,
+            });
+        }
+        let mut q=db.prepare("SELECT r.peer,c.label,r.created FROM rooms r JOIN contacts c ON c.peer=r.peer WHERE r.status=0 ORDER BY r.created DESC")?;
+        let mut rows = q.query([])?;
+        while let Some(r) = rows.next()? {
+            let mailbox_id: String = r.get(0)?;
+            requests.push(ContactRequest {
+                members: Self::room_names(&db, &mailbox_id)?,
+                mailbox_id,
+                display_name: r.get(1)?,
+                time: r.get(2)?,
             });
         }
         Ok(Snapshot {

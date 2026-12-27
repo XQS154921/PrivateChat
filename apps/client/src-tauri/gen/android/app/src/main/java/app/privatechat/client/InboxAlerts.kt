@@ -31,6 +31,8 @@ object InboxAlerts {
     init { System.loadLibrary("private_chat_client_lib") }
     @JvmStatic private external fun summary(directory: String, background: Boolean): LongArray?
 
+    @JvmStatic private external fun preview(account: Long, seq: Long): String?
+
     private fun soundFlag(context: Context) = java.io.File(context.filesDir, "message-sound-v2")
     fun channelId(context: Context) = if (soundFlag(context).exists()) "chat_sound_v2" else CHANNEL
 
@@ -204,15 +206,23 @@ object InboxAlerts {
         if (newest <= previous && (total == oldCount || manager.activeNotifications.none { it.id == ALERT })) return
         val intent = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val open = PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val info = preview(account, newest)?.split('\n', limit = 3)?.takeIf { it.size == 3 }
+        val summaryText = "你有 ${total} 条未读消息"
+        val content = info?.get(2) ?: summaryText
         val notification = NotificationCompat.Builder(context, channelId(context))
             .setSmallIcon(R.drawable.ic_message_alert)
-            .setContentTitle(context.getString(R.string.app_name))
-            .setContentText("你有 ${total} 条未读消息")
+            .setContentTitle(info?.get(1) ?: context.getString(R.string.app_name))
+            .setContentText(content)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(content).setSummaryText(summaryText))
             .setNumber(total.toInt())
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setVisibility(when (info?.first()) {
+                "1" -> NotificationCompat.VISIBILITY_PUBLIC
+                "0" -> NotificationCompat.VISIBILITY_SECRET
+                else -> NotificationCompat.VISIBILITY_PRIVATE
+            })
             .setSilent(newest <= previous)
             .setAutoCancel(true)
             .setContentIntent(open).build()

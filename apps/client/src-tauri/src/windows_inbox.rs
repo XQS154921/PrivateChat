@@ -9,10 +9,21 @@ use windows::{
 pub static REFRESH: AtomicBool = AtomicBool::new(false);
 static LAST_ALERT: AtomicI64 = AtomicI64::new(0);
 
-fn notify(total: i64) -> windows::core::Result<()> {
+fn notify(client: &Client, total: i64, newest: i64) -> windows::core::Result<()> {
+    let escape = |s: String| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    let (title, body) = client
+        .notification_preview(newest)
+        .ok()
+        .flatten()
+        .map(|(title, body, _)| (escape(title), escape(body)))
+        .unwrap_or_else(|| ("Private Chat".into(), format!("你有 {total} 条未读消息")));
     let xml = XmlDocument::new()?;
     xml.LoadXml(&HSTRING::from(format!(
-        r#"<toast><visual><binding template="ToastGeneric"><text>Private Chat</text><text>你有 {total} 条未读消息</text></binding></visual><audio src="ms-winsoundevent:Notification.IM"/></toast>"#
+        r#"<toast><visual><binding template="ToastGeneric"><text>{title}</text><text>{body}</text></binding></visual><audio src="ms-winsoundevent:Notification.IM"/></toast>"#
     )))?;
     let toast = ToastNotification::CreateToastNotification(&xml)?;
     toast.SetTag(&HSTRING::from("inbox"))?;
@@ -26,7 +37,7 @@ pub async fn poll(client: &Client) -> Result<usize, Error> {
     if let Ok((total, newest)) = client.unread_summary() {
         if newest > before && newest > LAST_ALERT.fetch_max(newest, Ordering::AcqRel) {
             // Notification policy or missing shortcut registration must not fail sync.
-            let _ = notify(total);
+            let _ = notify(client, total, newest);
         }
     }
     result

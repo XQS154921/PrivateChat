@@ -94,3 +94,8 @@
 .admin-login input { margin: 8px 0 14px; }
 .admin-login button { width: 100%; min-height: 46px; }
 .admin-login p:last-child { margin-bottom: 0; }
+
+.update-panel .settings-row select {
+  min-width:0; max-width:44%; min-height:38px; border:1px solid var(--line);
+  border-radius:10px; background:var(--canvas); color:var(--ink); padding:0 6px;
+}

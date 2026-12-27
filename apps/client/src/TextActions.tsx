@@ -16,7 +16,7 @@ export function useTextActions(messages: Message[], peer: string, controls: Text
   const press = useRef<{timer: number; x: number; y: number} | null>(null);
   const current = messages.find(m => m.seq === menu);
   const selection = multi ? messages.filter(m => multi.includes(m.seq) && !m.file && m.state !== "recalled") : current ? [current] : [];
-  const canRecall = current?.mine && (current.state === "sent" || preview);
+  const canRecall = !peer.startsWith("group:") && current?.mine && (current.state === "sent" || preview);
   function cancelPress() {
     if (press.current) window.clearTimeout(press.current.timer);
     press.current = null;
@@ -61,7 +61,9 @@ export function useTextActions(messages: Message[], peer: string, controls: Text
     else controls.notice("一次最多选择 100 条");
   }
   function textBubble(m: Message) {
-    const [line, ...body] = m.body.split("\n");
+    const split = !m.mine && peer.startsWith("group:") ? m.body.indexOf("\n") : -1;
+    const text = m.body.slice(split + 1);
+    const [line, ...body] = text.split("\n");
     const quoted = line.startsWith("> ") && body.length > 0;
     return <button type="button" className="message-bubble text-bubble" aria-pressed={multi ? multi.includes(m.seq) : undefined}
       onContextMenu={e => { e.preventDefault(); cancelPress(); if (!multi) setMenu(m.seq); }}
@@ -74,7 +76,8 @@ export function useTextActions(messages: Message[], peer: string, controls: Text
       onPointerCancel={cancelPress} onPointerUp={cancelPress} onPointerLeave={cancelPress}
       onClick={e => { if (multi) toggle(m.seq); else if (e.detail === 0) setMenu(m.seq); }}>
       {multi && (multi.includes(m.seq) ? <CheckCircle2 size={17}/> : <Circle size={17}/>)}
-      {quoted ? <><span className="quoted-text">{line.slice(2)}</span>{body.join("\n")}</> : m.body}
+      {split >= 0 && <span className="group-author">{m.body.slice(0, split)}</span>}
+      {quoted ? <><span className="quoted-text">{line.slice(2)}</span>{body.join("\n")}</> : text}
     </button>;
   }
   const sheet = <>

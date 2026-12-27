@@ -15,9 +15,18 @@ function NotificationSettings() {
   const windows = /Windows/i.test(navigator.userAgent);
   const [status, setStatus] = useState("正在检查权限…");
   const [reminder, setReminder] = useState("");
+  const [options, setOptions] = useState<[boolean,boolean] | null>(null);
+  const [saving, setSaving] = useState(false);
+  async function changePreview(args: {enabled?:boolean; lockscreen?:boolean}) {
+    setSaving(true);
+    try { setOptions(await call<[boolean,boolean]>("notification_options",args)); }
+    catch(e) { setStatus(friendly(e)); } finally { setSaving(false); }
+  }
   const [background, setBackground] = useState<boolean | null>(null);
   useEffect(() => {
     let live = true;
+    void call<[boolean,boolean]>("notification_options").then(v => { if (live) setOptions(v); })
+      .catch(e => { if (live) setStatus(friendly(e)); });
     void call<boolean>("background_messages").then(value => {
       if (live) setBackground(value);
     }).catch(() => {});
@@ -39,6 +48,16 @@ function NotificationSettings() {
   return <><button className="settings-row" onClick={() => {
     void call("message_notifications", { openSettings: true }).catch(e => setStatus(friendly(e)));
   }}><Bell size={20}/><span>消息通知<small>{status}</small></span><ChevronRight size={18}/></button>
+    {options && <button className="settings-row" role="switch" aria-checked={options[0]} disabled={saving}
+      onClick={() => void changePreview({enabled:!options[0]})}>
+      <MessageCircle size={20}/><span>显示消息预览<small>{options[0] ? "新通知显示会话名称和最新消息" : "仅显示未读条数"}</small></span>
+      <i className="setting-switch" aria-hidden="true"/>
+    </button>}
+    {!windows && options?.[0] && <button className="settings-row" role="switch" aria-checked={options[1]} disabled={saving}
+      onClick={() => void changePreview({lockscreen:!options[1]})}>
+      <ShieldCheck size={20}/><span>锁屏显示预览<small>关闭后新消息通知在锁屏时隐藏，受系统设置限制</small></span>
+      <i className="setting-switch" aria-hidden="true"/>
+    </button>}
     {background !== null && <button className="settings-row" role="switch" aria-checked={background}
       onClick={() => void call<boolean>("background_messages", { enabled: !background })
         .then(setBackground).catch(e => setStatus(friendly(e)))}>
@@ -127,7 +146,7 @@ export function Settings({ snapshot, remarks, avatar, history, back, customize, 
     <div hidden={tab !== 1}>
       <h2>通知与后台</h2>
       <section className="settings-group">
-        {preview ? <div className="settings-row"><Bell size={20}/><span>系统通知<small>请在电脑或手机客户端中设置</small></span></div> : <NotificationSettings/>}
+        {preview ? <div className="settings-row"><Bell size={20}/><span>系统通知<small>请在电脑或手机客户端中设置</small></span></div> : <NotificationSettings key={snapshot.mailboxId}/>}
       </section>
     </div>
     <div hidden={tab !== 2}>

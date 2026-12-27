@@ -143,7 +143,7 @@ export function Conversation({
         <div className={`large-avatar ${avatarTone(peer)}`} aria-hidden="true">{initial(peerName)}</div>
         <h2>{peerName}</h2>
         {remark && <p className="conversation-original">原名：{active.displayName}</p>}
-        <p>双方添加好友后，就可以发送加密消息了。</p>
+        <p>{active.members?.length ? "发送第一条群消息吧" : "双方添加好友后，就可以发送加密消息了。"}</p>
       </div> : <div className="message-stack" ref={stack}>
         {history.hasOlder && <button className="older" disabled={loadingOlder} onClick={() => void older()}>
           {loadingOlder ? "正在加载…" : "查看更早的消息"}
@@ -155,7 +155,7 @@ export function Conversation({
           {message.state === "recalled" ? <div className="recalled-note">{message.body}</div> :
           <div className={`message-row ${message.mine ? "mine" : "theirs"}`}>
             <span className={`avatar message-avatar ${message.mine ? "avatar-self" : avatarTone(peer)}`}
-              aria-hidden="true">{message.mine && avatar ? <img src={avatar} alt=""/> : initial(message.mine ? localName : peerName)}</span>
+              aria-hidden="true">{message.mine && avatar ? <img src={avatar} alt=""/> : initial(message.mine ? localName : active.members?.length ? message.body : peerName)}</span>
             <div className={`bubble-wrap ${message.mine ? "own-bubble-wrap" : ""}`}>
               {message.file ? <div className="message-bubble"><AttachmentCard gallery={messages} message={message} act={act} working={working.includes(message.file.id)}/></div> : actions.textBubble(message)}
               <div className="message-time">
@@ -165,7 +165,7 @@ export function Conversation({
                   message.state === "sent" ? <span title="中继已接收，尚无已读回执"><Check size={14}/>已发送</span> :
                   message.state === "expired" ? "未送达 · 已过期" :
                   sending.includes(message.seq) ? "发送中" :
-                  <button onClick={() => void retry(message.seq)}>未发送 · 重试</button>
+                  <button onClick={() => void retry(message.seq)}>{active.members?.length ? "投递未完成 · 重试" : "未发送 · 重试"}</button>
                 )}
               </div>
             </div>

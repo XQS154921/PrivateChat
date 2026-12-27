@@ -22,11 +22,16 @@ pub(super) struct Envelope {
     pub(super) mid: Uuid,
     pub(super) content: Content,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    look: Option<String>,
+    pub(super) look: Option<String>,
 }
 #[derive(Serialize, Deserialize)]
 pub(super) enum Content {
     Text(String),
+    GroupInvite(super::groups::Room),
+    GroupText {
+        group: String,
+        text: String,
+    },
     Recall,
     ContactRequest {
         display_name: String,
@@ -37,7 +42,7 @@ pub(super) enum Content {
     },
 }
 const MAX_TEXT: usize = 32 * 1024;
-fn good_text(text: &str) -> bool {
+pub(super) fn good_text(text: &str) -> bool {
     !text.trim().is_empty() && text.len() <= MAX_TEXT
 }
 
@@ -135,6 +140,68 @@ impl Client {
         })
     }
 
+    // Local preferences are deliberately excluded from portable chat backups.
+    pub fn notification_options(
+        &self,
+        enabled: Option<bool>,
+        lockscreen: Option<bool>,
+    ) -> Result<(bool, bool)> {
+        let flag = |name: &str, value: Option<bool>| -> Result<bool> {
+            let path = self.dir.join(name);
+            match value {
+                Some(false) => std::fs::write(&path, [])?,
+                Some(true) if path.try_exists()? => std::fs::remove_file(&path)?,
+                _ => (),
+            }
+            Ok(!path.try_exists()?)
+        };
+        Ok((
+            flag("hide-preview", enabled)?,
+            flag("hide-lock-preview", lockscreen)?,
+        ))
+    }
+
+    pub fn notification_preview(&self, seq: i64) -> Result<Option<(String, String, bool)>> {
+        let (enabled, public) = self.notification_options(None, None)?;
+        if !enabled {
+            return Ok(None);
+        }
+        let db = self.db()?;
+        let item:Option<(String,String,String,Option<String>)>=db.query_row(
+            "SELECT c.label,m.peer,substr(m.body,1,400),m.file FROM messages m JOIN contacts c ON c.peer=m.peer
+             WHERE m.seq=? AND m.mine=0 AND m.unread=1 AND m.state='received' AND c.removed=0",
+            [seq],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))
+        ).optional()?;
+        let Some((title, peer, body, file)) = item else {
+            return Ok(None);
+        };
+        let text = if let Some(id) = file {
+            if self.file_view(&db, id)?.image {
+                "[图片]".into()
+            } else {
+                format!("[文件] {body}")
+            }
+        } else if peer.starts_with("group:") {
+            if let Some((sender, text)) = body.split_once('\n') {
+                let label = sender.rsplit_once(" · ").map_or(sender, |(n, _)| n);
+                format!("{label}：{text}")
+            } else {
+                body
+            }
+        } else {
+            body
+        };
+        let clean = |s: &str, n: usize| {
+            let mut out:String=s.chars().filter(|c|!matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'|'\u{fffe}'|'\u{ffff}'))
+                .map(|c|if c.is_control(){' '}else{c}).take(n).collect();
+            if s.chars().count() > n {
+                out.push('…');
+            }
+            out
+        };
+        Ok(Some((clean(&title, 48), clean(&text, 120), public)))
+    }
+
     pub fn unread_summary(&self) -> Result<(i64, i64)> {
         Ok(self.db()?.query_row(
             "SELECT COUNT(*),coalesce(max(seq),0) FROM messages WHERE unread=1 AND mine=0",
@@ -155,7 +222,17 @@ impl Client {
             return Err(Error::Input("消息不能为空，最多 32 KiB"));
         }
         let db = self.db()?;
-        Self::address(&db, peer)?;
+        if peer.starts_with("group:") {
+            if !db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM rooms WHERE peer=? AND status=1)",
+                [peer],
+                |r| r.get::<_, bool>(0),
+            )? {
+                return Err(Error::Input("未加入群聊"));
+            }
+        } else {
+            Self::address(&db, peer)?;
+        }
         let (count,bytes):(usize,usize)=db.query_row("SELECT COUNT(*),COALESCE(SUM(length(body)),0) FROM messages WHERE mine=1 AND state='queued' AND expires>?",[now()],|r|Ok((r.get(0)?,r.get(1)?)))?;
         if count >= 1000 || bytes.saturating_add(text.len()) > 64 * 1024 * 1024 {
             return Err(Error::Input("本机待发送队列已满，请检查网络并稍后重试"));
@@ -171,6 +248,9 @@ impl Client {
             "SELECT peer,mid,body FROM messages WHERE seq=? AND file IS NULL AND mine=1 AND state='queued' AND expires>?",
             params![seq,now()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))
         ).optional()?.ok_or(Error::Input("此消息已过期或已经发送"))?;
+        if peer.starts_with("group:") {
+            return self.send_group(&peer, &mid, text, seq).await;
+        }
         self.dispatch(&peer, &mid, Content::Text(text)).await
     }
     pub(super) async fn dispatch(&self, peer: &str, mid: &str, content: Content) -> Result<()> {
@@ -301,6 +381,12 @@ impl Client {
         let Ok(envelope) = serde_json::from_slice::<Envelope>(&plain) else {
             return Ok(false);
         };
+        if matches!(
+            envelope.content,
+            Content::GroupInvite(_) | Content::GroupText { .. }
+        ) {
+            return Self::receive_group(db, me, address, envelope);
+        }
         let mid = envelope.mid.to_string();
         // Match only incoming text from this verified peer. A tombstone also covers
         // reordering and retransmission, including when the original never arrived.
@@ -358,12 +444,6 @@ impl Client {
         peer: &str,
         packet: &[u8],
     ) -> Result<bool> {
-        if db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM contacts WHERE peer=? AND removed=0) OR EXISTS(SELECT 1 FROM contact_requests WHERE peer=? AND direction='in')",
-            params![peer, peer], |r| r.get::<_, bool>(0),
-        )? {
-            return Ok(false);
-        }
         let Some(public_key) = Identity::sender_public_hint(packet)? else {
             return Ok(false);
         };
@@ -382,6 +462,18 @@ impl Client {
         let Ok(envelope) = serde_json::from_slice::<Envelope>(&plain) else {
             return Ok(false);
         };
+        if matches!(
+            envelope.content,
+            Content::GroupInvite(_) | Content::GroupText { .. }
+        ) {
+            return Self::receive_group(db, me, sender, envelope);
+        }
+        if db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM contacts WHERE peer=? AND removed=0) OR EXISTS(SELECT 1 FROM contact_requests WHERE peer=? AND direction='in')",
+            params![peer, peer], |r| r.get::<_, bool>(0),
+        )? {
+            return Ok(false);
+        }
         let Content::ContactRequest { display_name } = envelope.content else {
             return Ok(false);
         };
@@ -397,6 +489,7 @@ impl Client {
     fn process_pending(&self, me: &Session) -> Result<usize> {
         let mut db = self.db()?;
         let tx = db.transaction()?;
+        tx.execute("DELETE FROM room_early WHERE expires<=?", [now()])?;
         tx.execute("DELETE FROM pending WHERE expires<=?", [now()])?;
         let packets = {
             let mut q=tx.prepare("SELECT p.id,p.peer,p.packet,EXISTS(SELECT 1 FROM contacts c WHERE c.peer=p.peer AND c.removed=0) FROM pending p WHERE packet IS NOT NULL ORDER BY p.rowid LIMIT 32")?;

@@ -1,7 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 
-export type Contact = { look?:string|null; mailboxId: string; displayName: string; last: string; time: number; unread: number };
-export type ContactRequest = { mailboxId: string; displayName: string; time: number };
+export type Contact = { members?: string[]; look?:string|null; mailboxId: string; displayName: string; last: string; time: number; unread: number };
+export type ContactRequest = { members?: string[]; mailboxId: string; displayName: string; time: number };
 export type Snapshot = { relayUrl: string | null; displayName: string | null; mailboxId: string | null; contacts: Contact[]; requests: ContactRequest[]; pending: number };
 export type FileView = {
   id: string; thumbnail?: boolean; image: boolean; size: number; progress: number; active: boolean; recipients: number;

@@ -259,6 +259,26 @@ async fn mark_read(runtime: Runtime<'_>, peer: String, through: i64) -> Reply<()
     runtime.current().mark_read(&peer, through).map_err(explain)
 }
 #[tauri::command]
+async fn create_group(
+    runtime: Runtime<'_>,
+    title: String,
+    ids: Vec<String>,
+) -> Reply<(String, i64)> {
+    runtime
+        .current()
+        .create_group(title, ids)
+        .await
+        .map_err(explain)
+}
+#[tauri::command]
+async fn respond_group(runtime: Runtime<'_>, id: String, accept: bool) -> Reply<()> {
+    runtime
+        .current()
+        .respond_group(id, accept)
+        .await
+        .map_err(explain)
+}
+#[tauri::command]
 async fn queue_text(runtime: Runtime<'_>, peer: String, text: String) -> Reply<i64> {
     runtime.current().queue_text(&peer, &text).map_err(explain)
 }
@@ -546,6 +566,17 @@ fn prepare_attachment(
     pictures::stage_image(client, peers, input, size, name)
 }
 #[tauri::command]
+async fn notification_options(
+    runtime: Runtime<'_>,
+    enabled: Option<bool>,
+    lockscreen: Option<bool>,
+) -> Reply<(bool, bool)> {
+    runtime
+        .current()
+        .notification_options(enabled, lockscreen)
+        .map_err(explain)
+}
+#[tauri::command]
 async fn message_notifications(webview: Webview, open_settings: bool) -> Reply<bool> {
     android_setting(webview, Some(open_settings), None, false).await
 }
@@ -793,6 +824,8 @@ pub fn run() {
             history,
             search_history,
             mark_read,
+            create_group,
+            respond_group,
             queue_text,
             send_text,
             choose_attachments,
@@ -804,6 +837,7 @@ pub fn run() {
             export_file,
             export_chat,
             open_project,
+            notification_options,
             message_notifications,
             background_messages,
             pictures::preview_selection,

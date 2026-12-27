@@ -30,7 +30,7 @@ export type Appearance = {
 };
 
 const key = "privatechat.appearance.v1";
-export const defaults: Appearance = { shareLook:true,showLooks:true,skin:skins[0].name, bubble:bubbles[1].name, packs:[], scene: "星河列车", custom: [], motion: true, mode: "system", accent: "blue", wallpaper: "orbit", avatar: "", photo: "" };
+export const defaults: Appearance = { shareLook:true,showLooks:true,skin:skins[1].name, bubble:bubbles[1].name, packs:[], scene: "星河列车", custom: [], motion: true, mode: "system", accent: "blue", wallpaper: "orbit", avatar: "", photo: "" };
 
 function validImage(value: unknown) {
   return typeof value === "string" && value.length <= 1_500_000 &&

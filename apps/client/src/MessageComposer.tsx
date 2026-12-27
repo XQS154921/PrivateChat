@@ -3,6 +3,7 @@ import { Smile, ImagePlus, Paperclip, Puzzle, Send } from "lucide-react";
 
 type Props = {
   ref: RefObject<HTMLTextAreaElement | null>;
+  group?: boolean;
   onTools: () => void;
   draft: string;
   onChange: (value: string) => void;
@@ -10,7 +11,7 @@ type Props = {
   onAttach: (image: boolean) => void;
 };
 
-export function MessageComposer({ ref: input, draft, onChange, onSend, onAttach, onTools }: Props) {
+export function MessageComposer({ ref: input, draft, group, onChange, onSend, onAttach, onTools }: Props) {
   const panel = useRef<HTMLDivElement>(null);
   function insertEmoji(emoji: string) {
     const node = input.current;
@@ -51,10 +52,10 @@ export function MessageComposer({ ref: input, draft, onChange, onSend, onAttach,
           {"😀 😂 🥰 😎 🤔 😭 🥹 😅 🤣 😍 🤗 😴 😳 🙃 🫡 🤩 👋 👍 👏 🙏 💪 🤝 👌 ✌️ ❤️ 🎉 🔥 ✨ 🌙 🌹 ☕ 🐉".split(" ").map(emoji =>
             <button type="button" key={emoji} onClick={() => insertEmoji(emoji)}>{emoji}</button>)}
         </div>
-        <button type="button" className="icon-button" aria-label="发送文件" title="发送文件"
+        {!group && <><button type="button" className="icon-button" aria-label="发送文件" title="发送文件"
           onClick={() => onAttach(false)}><Paperclip size={19} aria-hidden="true"/></button>
         <button type="button" className="icon-button" aria-label="发送图片" title="发送图片"
-          onClick={() => onAttach(true)}><ImagePlus size={19} aria-hidden="true"/></button>
+          onClick={() => onAttach(true)}><ImagePlus size={19} aria-hidden="true"/></button></>}
         <button type="button" className="icon-button" aria-label="聊天工具" title="聊天工具"
           onClick={onTools}><Puzzle size={19} aria-hidden="true"/></button>
       </div>

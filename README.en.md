@@ -2,7 +2,7 @@
 
 [![简体中文](docs/lang-zh-off.svg)](README.md) [![English](docs/lang-en-on.svg)](README.en.md)
 
-A self-hosted Rust relay and shared Rust client core for a Tauri 2 Windows/Android messenger. The client includes encrypted one-to-one messaging, incoming contact requests, local SQLite state, and targeted resumable encrypted file delivery. It is an early release, not independently audited or suitable for high-risk communications.
+A self-hosted Rust relay and shared Rust client core for a Tauri 2 Windows/Android messenger. The client includes encrypted direct messaging, text groups, incoming contact requests, local SQLite state, and targeted resumable encrypted file delivery. It is an early release, not independently audited or suitable for high-risk communications.
 
 **[Download the latest release](https://github.com/XQS154921/PrivateChat/releases/latest)** · [Deployment](deploy/README.md) · [Themes](docs/themes.md) · [Plugins](docs/plugins.md)
 
@@ -15,7 +15,7 @@ For Android ARM64, install the signed APK. Verify the SHA-256 digest before inst
 ## Chat and customization
 
 - Search local messages, browse shared files, quote or copy messages and delete local copies. Recalling a sent text requires the other device to receive the request within the retention window. Copies, exports, quotes and screenshots remain.
-- Photos go to the current contact. Other files support multiple recipients. The default Christmas dragon skin and stardust bubbles are animated. Import or share custom packs. Peer styles are cached locally. Sharing a background photo requires an explicit action.
+- Photos go to the current contact. Other files support multiple recipients. The default Mint Bay skin and stardust bubbles are animated. Import or share custom packs. Peer styles are cached locally. Sharing a background photo requires an explicit action.
 - Settings include profile, appearance, plugins, updates and notifications. Background delivery depends on OS permissions and HTTPS polling.
 - Encrypted backups cover the current identity and optionally include messages and local attachments. Single-chat export creates an **unencrypted ZIP** with an HTML viewer and optional received files. It excludes credentials and cannot restore your identity.
 - Server administrators can search and remove devices after configuring an admin password. Client updates verify size and SHA-256. Android also checks package ID, version and signature.
@@ -90,7 +90,9 @@ See the protocol document for payloads and authorization. WebSockets/push notifi
 
 ## Security and deployment
 
-Mailboxes use random 256-bit bearer tokens; only SHA-256 token hashes are stored. Clients use one-shot authenticated HPKE with pinned device keys and per-file authenticated chunk encryption. This protocol has not received an independent security audit and does not provide forward secrecy, key recovery/rotation, or group messaging. The client stores its private key, bearer tokens, contacts, messages and received files locally without app-layer encryption, per the stated preference. Protect the Windows/Android user profile and device; relay operators can still observe recipient IDs, sizes, timing, IP/network metadata and traffic patterns. Rate limiting, production backups/monitoring and deployment hardening are not implemented.
+Text groups support 3–16 devices on the same relay without requiring mutual contacts. Select at least two other devices when creating a group. Recipients can review the roster before accepting. All participants need a group-capable client. Each message is encrypted separately for every device on the fixed invitation list, including devices that have not accepted yet. Declining or disabling a group only affects the local device. Create a new group to exclude a device.
+
+Mailboxes use random 256-bit bearer tokens; only SHA-256 token hashes are stored. Clients use one-shot authenticated HPKE with pinned device keys and per-file authenticated chunk encryption. This protocol has not received an independent security audit and does not provide forward secrecy, or key recovery/rotation. The client stores its private key, bearer tokens, contacts, messages and received files locally without app-layer encryption, per the stated preference. Protect the Windows/Android user profile and device; relay operators can still observe recipient IDs, sizes, timing, IP/network metadata and traffic patterns. Rate limiting, production backups/monitoring and deployment hardening are not implemented.
 
 The relay reserves up to 12 GiB of active file storage by default. Set `RELAY_MAX_STORAGE_GIB` to adjust this limit (minimum 10 GiB). It handles up to eight concurrent HTTP requests. Deploy behind an HTTPS reverse proxy and configure monitoring, rate limits and backups.
 

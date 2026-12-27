@@ -1,0 +1,24 @@
+.sidebar-header .start-group, .group-count {
+  display:flex; align-items:center; gap:6px; font-size:.88rem; font-weight:600;
+}
+.sidebar-header .start-group {
+  margin-left:auto; color:var(--accent); background:var(--surface); border:1px solid var(--line);
+  border-radius:20px; padding:0 12px; min-height:38px; white-space:nowrap;
+}
+.sidebar-header .start-group:hover { background:var(--accent-soft); }
+:root .app-shell .inbox-tabs button { flex:1; padding-inline:0; white-space:nowrap; }
+.group-count { margin:12px 0 8px; }
+.group-count span { margin-left:auto; color:var(--accent); }
+.group-picker { max-height:min(32dvh,320px); overflow:auto; margin-top:8px; }
+.group-picker button {
+  width:100%; border:0; display:flex; align-items:center; gap:12px; text-align:left; background:transparent;
+  padding:9px 12px; border-radius:12px; font-size:.94rem; color:var(--ink); overflow-wrap:anywhere;
+}
+.group-picker button:is(:hover,[aria-pressed=true]) { background:var(--accent-soft); color:var(--accent); }
+.group-picker button svg { margin-left:auto; flex:none; }
+.group-picker small { display:block; margin-top:3px; color:var(--muted); }
+.group-picker .avatar { width:38px; height:38px; flex:none; }
+.group-list { padding:10px; font-size:.85rem; overflow-wrap:anywhere; line-height:1.6; }
+.group-list summary { color:var(--accent); cursor:pointer; }
+.group-list[open] { max-height:30dvh; overflow:auto; }
+.group-author { display:block; font-size:.79rem; font-weight:650; color:var(--accent); margin-bottom:4px; }

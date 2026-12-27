@@ -907,3 +907,109 @@ async fn decorations_travel_with_authenticated_messages() {
     );
     assert!(a.look_update(&bid).unwrap().is_none());
 }
+
+#[tokio::test]
+async fn group_without_friendships() {
+    let (dir, a, b, c) = devices().await;
+    b.sync_members(false).await.unwrap();
+    c.sync_members(false).await.unwrap();
+    let bid = b.session().unwrap().address.id.to_string();
+    let cid = c.session().unwrap().address.id.to_string();
+    assert!(a
+        .create_group("重复".into(), vec![bid.clone(), bid.clone()])
+        .await
+        .is_err());
+    let (id, seq) = a
+        .create_group("周末".into(), vec![bid.clone(), cid.clone()])
+        .await
+        .unwrap();
+    a.send_text(seq).await.unwrap();
+    b.poll().await.unwrap();
+    assert!(b.snapshot().unwrap().contacts.is_empty());
+    assert_eq!(b.snapshot().unwrap().requests[0].members.len(), 3);
+    assert!(b.queue_text(&id, "未加入").is_err());
+    b.respond_group(id.clone(), true).await.unwrap();
+    assert!(b.queue_text(&cid, "私聊").is_err());
+    b.send_text(b.queue_text(&id, "一起去吗").unwrap())
+        .await
+        .unwrap();
+    c.poll().await.unwrap();
+    c.respond_group(id.clone(), true).await.unwrap();
+    a.poll().await.unwrap();
+    for client in [&a, &c] {
+        let h = client.history(&id, None).unwrap();
+        assert_eq!(h.len(), 2);
+        assert!(h[1].body.contains("手机") && h[1].body.ends_with("\n一起去吗"));
+    }
+    let reopened = Client::open(dir.path().join("c")).unwrap();
+    assert_eq!(reopened.snapshot().unwrap().contacts[0].members.len(), 3);
+    c.remove_contact(&id).unwrap();
+    let (other, seq) = a.create_group("周末".into(), vec![bid, cid]).await.unwrap();
+    a.send_text(seq).await.unwrap();
+    c.poll().await.unwrap();
+    c.respond_group(other.clone(), false).await.unwrap();
+    assert!(c.snapshot().unwrap().contacts.is_empty());
+    assert!(c.snapshot().unwrap().requests.is_empty());
+    assert!(c.history(&other, None).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn group_reply_before_invite_is_scoped_and_deduplicated() {
+    use super::messages::{Content, Envelope};
+    let (_dir, a, b, c) = devices().await;
+    b.sync_members(false).await.unwrap();
+    c.sync_members(false).await.unwrap();
+    let bid = b.session().unwrap().address;
+    let cid = c.session().unwrap().address;
+    let (id, seq) = a
+        .create_group("测试".into(), vec![bid.id.to_string(), cid.id.to_string()])
+        .await
+        .unwrap();
+    let mid = Uuid::new_v4();
+    let receive = |sender| {
+        Client::receive_group(
+            &c.db().unwrap(),
+            c.session().unwrap(),
+            sender,
+            Envelope {
+                mid,
+                content: Content::GroupText {
+                    group: id.clone(),
+                    text: "先到的消息".into(),
+                },
+                look: None,
+            },
+        )
+        .unwrap()
+    };
+    let outsider = Address {
+        id: bid.id,
+        public_key: [42; 32],
+    };
+    assert!(!receive(outsider));
+    assert!(!receive(bid));
+    assert!(c.snapshot().unwrap().requests.is_empty());
+    a.send_text(seq).await.unwrap();
+    c.poll().await.unwrap();
+    assert!(!receive(bid));
+    assert!(!receive(outsider));
+    assert_eq!(c.unread_summary().unwrap().0, 0);
+    c.respond_group(id.clone(), true).await.unwrap();
+    assert_eq!(c.unread_summary().unwrap().0, 2);
+    let h = c.history(&id, None).unwrap();
+    assert_eq!(h.len(), 2);
+    assert!(h[1].body.ends_with("先到的消息"));
+    let seq = h[1].seq;
+    assert_eq!(
+        c.notification_preview(seq).unwrap(),
+        Some(("测试".into(), "手机：先到的消息".into(), true))
+    );
+    c.notification_options(None, Some(false)).unwrap();
+    assert!(!c.notification_preview(seq).unwrap().unwrap().2);
+    c.notification_options(Some(false), None).unwrap();
+    assert!(c.notification_preview(seq).unwrap().is_none());
+    c.notification_options(Some(true), Some(true)).unwrap();
+    c.mark_read(&id, seq).unwrap();
+    assert!(c.notification_preview(seq).unwrap().is_none());
+    assert_eq!(c.unread_summary().unwrap().0, 0);
+}

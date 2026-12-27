@@ -32,8 +32,9 @@ import { remarkFor, useContactRemarks } from "./contactRemarks";
 import "./mobile.css";
 import "./contactRemarks.css";
 import "./chat.css";
+import { GroupForm } from "./GroupForm";
 
-const titles = { removeContact: "删除联系人", ai: "AI 对话", admin: "服务器管理", connect: "连接自建服务器", contact: "添加联系人", device: "设置", profile: "个人资料", appearance: "个性化", revoke: "撤销文件", image: "查看图片" };
+const titles = { group: "发起群聊", removeContact: "删除联系人", ai: "AI 对话", admin: "服务器管理", connect: "连接自建服务器", contact: "添加联系人", device: "设置", profile: "个人资料", appearance: "个性化", revoke: "撤销文件", image: "查看图片" };
 type Modal = keyof typeof titles;
 const noMessages: typeof demoThreads[string] = [];
 
@@ -104,7 +105,7 @@ function App() {
   }
   const draft = drafts[peer] ?? "";
   const configured = !!snapshot.mailboxId;
-  const directory = useMembers(configured && visible, view === "contacts", snapshot.displayName);
+  const directory = useMembers(configured && visible, view === "contacts" || modal === "group", snapshot.displayName);
   const fromSettings = useRef(false);
   const open = (next: Modal | null) => {
     setError("");
@@ -226,7 +227,7 @@ function App() {
         setToolsOpen(false);
         returnToList();
         open(null);
-        setNotice(clearRemark(peer) ? "已删除联系人" : "已删除联系人，未能清除本机备注");
+        setNotice(clearRemark(peer) ? active.members?.length ? "已停止接收群消息" : "已删除联系人" : "已删除联系人，未能清除本机备注");
         await refresh();
         return;
       }
@@ -345,8 +346,27 @@ function App() {
     } catch (e) { failed(e); }
     finally { setBusy(false); }
   }
+  async function createGroup(title: string, ids: string[]) {
+    setBusy(true);
+    setError("");
+    try {
+      const [id, seq] = await call<[string,number]>("create_group", { title, ids });
+      open(null);
+      setQuery("");
+      selectView("messages");
+      changePeer(id);
+      void retry(seq);
+      await refresh();
+    } catch (e) { failed(e); } finally { setBusy(false); }
+  }
   async function handleContactRequest(peerId: string, accept: boolean) {
     try {
+      if (peerId.startsWith("group:")) {
+        await call("respond_group", { id: peerId, accept });
+        await refresh();
+        if (accept) { changePeer(peerId); setNotice("已加入群聊"); }
+        return;
+      }
       await call(accept ? "accept_contact_request" : "reject_contact_request", { peer: peerId });
       await refresh();
       if (accept) { changePeer(peerId); setNotice("已接受好友申请，可以聊天了"); }
@@ -359,7 +379,7 @@ function App() {
     }}>
     <InboxSidebar drafts={drafts} pins={pins} directory={directory} busy={busy} onAddMember={addMember} snapshot={snapshot} peer={peer} query={query} view={view}
       onSelectView={selectView} onSearch={setQuery} onOpenChat={changePeer}
-      onContactTools={id => { changePeer(id); setError(""); setToolsOpen(true); }} avatar={appearance.value.avatar} onDevice={device} onAdd={add} onPlugins={() => setPluginEntry("manage")}
+      onContactTools={id => { changePeer(id); setError(""); setToolsOpen(true); }} avatar={appearance.value.avatar} onDevice={device} onAdd={add} onGroup={() => open("group")} onPlugins={() => setPluginEntry("manage")}
       onRequest={(id, accept) => void handleContactRequest(id, accept)} remarks={remarks}/>
     <main className="main-panel" {...decoration}>
       <header className="topbar">
@@ -383,7 +403,7 @@ function App() {
             {active && activeRemark && <span className="title-original" title={`原名：${active.displayName}`}>原名：{active.displayName}</span>}
             <span>
               {preview ? "本地预览" : offline ? "中继离线 · 正在重连" :
-                active ? <><ShieldCheck size={14} aria-hidden="true"/>端到端加密</> :
+                active ? <><ShieldCheck size={14} aria-hidden="true"/>{active.members?.length ? "群聊 · " + active.members.length + " 人名单 · " : ""}端到端加密</> :
                 "Private Chat"}
             </span>
           </div>
@@ -438,13 +458,13 @@ function App() {
         </section>}
       {active && quote && <div className="quote-draft"><span>{quote}</span>
         <button className="icon-button" aria-label="取消引用" onClick={() => setQuotes(q => ({...q,[peer]:""}))}><X size={17}/></button></div>}
-      {active && <MessageComposer ref={composerInput} draft={draft} key={`composer-${peer}`} onTools={() => setPluginEntry("tools")}
+      {active && <MessageComposer group={!!active.members?.length} ref={composerInput} draft={draft} key={`composer-${peer}`} onTools={() => setPluginEntry("tools")}
         onChange={value => setDrafts(current => ({ ...current, [peer]: value }))}
         onSend={() => void send()} onAttach={image => setAttachmentMode(image ? "image" : "file")}/>}
     </main>
     {pluginEntry && <PluginCenter ref={pluginCenter} entry={pluginEntry}
       onAction={applyPluginAction} onClose={() => setPluginEntry(null)}/>}
-    {attachmentMode && <AttachmentDialog ref={attachmentDialog} mode={attachmentMode} peer={peer} contacts={snapshot.contacts} remarks={remarks}
+    {attachmentMode && <AttachmentDialog ref={attachmentDialog} mode={attachmentMode} peer={peer} contacts={snapshot.contacts.filter(c => !c.members?.length)} remarks={remarks}
       onClose={() => setAttachmentMode(null)} onEnqueued={queueAttachment}/>}
     {toolsOpen && active && <div className="modal-backdrop" style={modal ? { display: "none" } : undefined}
       onMouseDown={e => { if (e.target === e.currentTarget) dismissModal(); }}>
@@ -454,9 +474,12 @@ function App() {
           <div><h2 id="history-title">{activeName}</h2><p>当前会话 · 本机记录</p></div>
           <button className="icon-button dialog-close" aria-label="关闭" onClick={dismissModal}><X size={18}/></button>
         </div>
+        {!!active.members?.length && <details className="group-list"><summary>群名单 · {active.members.length} 人</summary>
+          {active.members.map((n,i) => <div key={n}>{n}{i===0 && " · 发起人"}</div>)}
+          <p>名单固定，包含受邀设备。加入状态仅保存在每台设备上。</p></details>}
         <ChatTools key={peer} contact={active} remark={activeRemark} history={historyExport} demo={demoMessages[peer] ?? noMessages} revision={revision} working={working} act={act}/>
         <button type="button" className="remove-contact" disabled={busy || historyExport.running}
-          onClick={() => open("removeContact")}><Trash2 size={16}/>删除联系人</button>
+          onClick={() => open("removeContact")}><Trash2 size={16}/>{active.members?.length ? "停止接收此群消息" : "删除联系人"}</button>
       </section>
     </div>}
     <section hidden={modal !== "ai"} ref={modal === "ai" ? dialogRef : undefined} className={modal==="ai" ? "settings-page" : undefined} role={modal==="ai" ? "dialog" : undefined} aria-modal="true" aria-labelledby={modal==="ai" ? "dialog-title" : undefined}>
@@ -477,7 +500,7 @@ function App() {
             {modal === "removeContact" ? <Trash2 size={19}/> : modal === "profile" ? <UserRound size={19}/> : modal === "appearance" ? <Palette size={19}/> : modal === "connect" ? <Server size={19}/> : <KeyRound size={19}/>}
           </div>
           <div>
-            <h2 id="dialog-title">{titles[modal]}</h2>
+            <h2 id="dialog-title">{modal === "removeContact" && active?.members?.length ? "停止接收群消息" : titles[modal]}</h2>
             <p>{modal === "removeContact" ? "仅在本机生效" : modal === "profile" ? "修改本机昵称和头像" : modal === "appearance" ? "预览后保存，外观包可单独分享" :
               modal === "connect" ? "创建仅属于此设备的独立身份" :
               modal === "contact" ? "与对方交换设备地址卡" :
@@ -485,8 +508,9 @@ function App() {
           </div>
           <button className="icon-button dialog-close" aria-label="关闭" onClick={dismissModal}><X size={18}/></button>
         </div>
+        {modal === "group" && <GroupForm directory={directory} self={snapshot.mailboxId} busy={busy} error={error} create={createGroup} close={dismissModal}/>}
         {modal === "profile" && <Profile name={snapshot.displayName ?? ""} avatar={appearance.value.avatar} save={saveProfile} close={dismissModal}/>}
-        {modal === "appearance" && <AppearancePanel initialPart={appearancePart} contacts={snapshot.contacts} onSent={id=>void transfer(id)} name={snapshot.displayName ?? "设"} preferences={appearance} onClose={dismissModal}/>}
+        {modal === "appearance" && <AppearancePanel initialPart={appearancePart} contacts={snapshot.contacts.filter(c => !c.members?.length)} onSent={id=>void transfer(id)} name={snapshot.displayName ?? "设"} preferences={appearance} onClose={dismissModal}/>}
         {(modal === "connect" || modal === "contact") && <form className="dialog-form" onSubmit={submit} key={modal}>
           {modal === "connect" ? <>
             <label>中继 HTTPS 地址<input name="relayUrl" type="url" required placeholder="请输入完整的 HTTPS 地址" autoComplete="off" autoCapitalize="none" spellCheck={false}/></label>
@@ -504,7 +528,7 @@ function App() {
         </form>}
         {modal === "removeContact" && active && <form className="dialog-form" onSubmit={submit}>
           <p className="remove-name">确定删除「{activeName}」{activeRemark && `（原名：${active.displayName}）`}吗？</p>
-          <p className="field-help">聊天记录和已接收的附件保留在本机。重新添加同一设备后可以查看记录。</p>
+          {active.members?.length ? <p className="field-help">本机将隐藏群聊并丢弃后续群消息，无法重新加入。其他设备的投递名单不会改变。</p> : <p className="field-help">聊天记录和已接收的附件保留在本机。重新添加同一设备后可以查看记录。</p>}
           <div className="inline-caution"><ShieldAlert size={18}/><span>将清除备注和草稿，取消发给对方的待发消息和文件。对方设备上的内容不受影响。</span></div>
           {error && <p role="alert" className="form-error">{error}</p>}
           <div className="dialog-actions">

@@ -99,3 +99,25 @@ pub extern "system" fn Java_app_privatechat_client_InboxAlerts_summary(
     .flatten()
     .unwrap_or(std::ptr::null_mut())
 }
+
+#[no_mangle]
+pub extern "system" fn Java_app_privatechat_client_InboxAlerts_preview(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    account: jni::sys::jlong,
+    seq: jni::sys::jlong,
+) -> jni::sys::jstring {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let client = CLIENT.lock().ok()?.as_ref()?.1.clone();
+        if client.notification_key() != Some(account) {
+            return None;
+        }
+        let (title, text, public) = client.notification_preview(seq).ok()??;
+        env.new_string(format!("{}\n{title}\n{text}", u8::from(public)))
+            .ok()
+            .map(|s| s.into_raw())
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(std::ptr::null_mut())
+}

@@ -6,6 +6,53 @@ use sha2::{Digest, Sha256};
 use std::time::Duration;
 
 const REPO: &str = "XQS154921/PrivateChat";
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Source {
+    Auto,
+    Github,
+    Proxy,
+    Backup,
+    Net,
+}
+
+impl Source {
+    fn url(self, upstream: &str) -> String {
+        match self {
+            Self::Proxy => format!("https://gh-proxy.com/{upstream}"),
+            Self::Backup => format!("https://gh-proxy.org/{upstream}"),
+            Self::Net => format!("https://ghproxy.net/{upstream}"),
+            Self::Github | Self::Auto => upstream.to_owned(),
+        }
+    }
+    fn metadata(self, android: bool) -> &'static [Self] {
+        // Windows installers lack an independent package signature. Their digest
+        // must always come directly from the official release API.
+        if !android {
+            return &[Self::Github];
+        }
+        match self {
+            Self::Auto => &[Self::Github, Self::Proxy, Self::Backup],
+            Self::Github => &[Self::Github],
+            Self::Proxy => &[Self::Proxy],
+            Self::Backup => &[Self::Backup],
+            Self::Net => &[],
+        }
+    }
+    fn assets(self, resolved: Self) -> Vec<Self> {
+        if self != Self::Auto {
+            return vec![self];
+        }
+        let mut order = vec![resolved];
+        order.extend(
+            [Self::Github, Self::Proxy, Self::Backup, Self::Net]
+                .into_iter()
+                .filter(|s| *s != resolved),
+        );
+        order
+    }
+}
+
 const LIMIT: u64 = 128 * 1024 * 1024;
 static DOWNLOAD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -24,6 +71,7 @@ struct Asset {
 
 #[derive(Serialize)]
 pub(super) struct Update {
+    source: Source,
     version: String,
     notes: String,
     size: u64,
@@ -62,6 +110,7 @@ fn select(release: Release, current: &str, android: bool) -> Reply<Option<Update
         return Err("安装包大小异常".into());
     }
     Ok(Some(Update {
+        source: Source::Github,
         version: version.to_string(),
         notes: release
             .body
@@ -79,7 +128,8 @@ fn http() -> Reply<Http> {
     Http::builder()
         .https_only(true)
         .user_agent("PrivateChat-Updater")
-        .connect_timeout(Duration::from_secs(12))
+        .connect_timeout(Duration::from_secs(6))
+        .read_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(180))
         .redirect(Policy::custom(|attempt| {
             if attempt.previous().len() < 5
@@ -101,58 +151,120 @@ fn http() -> Reply<Http> {
         .map_err(|_| "无法创建下载连接".into())
 }
 
-#[tauri::command]
-pub(super) async fn check_update() -> Reply<Option<Update>> {
-    let response = http()?
-        .get(format!(
-            "https://api.github.com/repos/{REPO}/releases/latest"
-        ))
-        .timeout(Duration::from_secs(20))
+async fn fetch_release(source: Source) -> Reply<Release> {
+    let url = source.url(&format!(
+        "https://api.github.com/repos/{REPO}/releases/latest"
+    ));
+    let mut response = http()?
+        .get(url)
+        .timeout(Duration::from_secs(8))
         .send()
         .await
-        .map_err(|_| "无法连接 GitHub，请检查网络")?;
-    if !response.status().is_success() {
-        return Err(format!("GitHub 返回 {}，请稍后重试", response.status()));
+        .map_err(|_| "无法连接更新源")?
+        .error_for_status()
+        .map_err(|_| "更新源暂不可用")?;
+    let mut data = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| "无法读取版本信息")? {
+        if data.len() + chunk.len() > 1024 * 1024 {
+            return Err("版本信息过大".into());
+        }
+        data.extend_from_slice(&chunk);
     }
-    let release = response.json().await.map_err(|_| "无法读取发行信息")?;
-    select(
-        release,
-        env!("CARGO_PKG_VERSION"),
-        cfg!(target_os = "android"),
-    )
+    serde_json::from_slice(&data).map_err(|_| "版本信息格式错误".into())
+}
+
+#[tauri::command]
+pub(super) async fn check_update(source: Source) -> Reply<Option<Update>> {
+    let android = cfg!(target_os = "android");
+    let mut last = String::from("请选择有效的更新源");
+    for &candidate in source.metadata(android) {
+        match fetch_release(candidate)
+            .await
+            .and_then(|r| select(r, env!("CARGO_PKG_VERSION"), android))
+        {
+            Ok(Some(mut update)) => {
+                update.source = candidate;
+                return Ok(Some(update));
+            }
+            Ok(None) => return Ok(None),
+            Err(e) => last = e,
+        }
+    }
+    Err(format!("{last}，请切换更新线路或稍后再试"))
 }
 
 fn valid(update: &Update, data: &[u8]) -> bool {
     data.len() as u64 == update.size && format!("{:x}", Sha256::digest(data)) == update.sha256
 }
 
-async fn download(update: &Update) -> Reply<Vec<u8>> {
-    let mut response = http()?
-        .get(&update.url)
-        .send()
-        .await
-        .map_err(|_| "下载失败，请检查网络")?;
-    if !response.status().is_success() {
-        return Err("GitHub 安装包暂不可用".into());
+// Preserve verified-length progress between sources. A server that ignores
+// Range returns a complete 200 response, so restart instead of appending it.
+async fn append_download(update: &Update, source: Source, data: &mut Vec<u8>) -> Reply<()> {
+    let mut request = http()?.get(source.url(&update.url));
+    if !data.is_empty() {
+        request = request.header(reqwest::header::RANGE, format!("bytes={}-", data.len()));
     }
-    let mut data = Vec::new();
+    let mut response = tokio::time::timeout(Duration::from_secs(15), request.send())
+        .await
+        .map_err(|_| "连接更新线路超时")?
+        .map_err(|_| "下载失败，请检查网络")?;
+    match response.status().as_u16() {
+        200 => data.clear(),
+        206 => {
+            let expected = format!("bytes {}-{}/{}", data.len(), update.size - 1, update.size);
+            if response
+                .headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok())
+                != Some(expected.as_str())
+            {
+                return Err("续传范围不符".into());
+            }
+        }
+        _ => return Err("此线路的安装包暂不可用".into()),
+    }
     while let Some(chunk) = response.chunk().await.map_err(|_| "下载中断，请重试")? {
         if (data.len() + chunk.len()) as u64 > update.size {
+            data.clear();
             return Err("安装包大小不符".into());
         }
         data.extend_from_slice(&chunk);
+        if data.len() as u64 == update.size {
+            break;
+        }
     }
-    if !valid(update, &data) {
+    if (data.len() as u64) < update.size {
+        return Err("安装包下载不完整".into());
+    }
+    if !valid(update, data) {
+        data.clear();
         return Err("安装包校验失败，已停止安装".into());
     }
-    Ok(data)
+    Ok(())
+}
+
+async fn download(update: &Update, source: Source) -> Reply<Vec<u8>> {
+    let mut data = Vec::with_capacity(update.size as usize);
+    let mut last = String::from("无可用线路");
+    for candidate in source.assets(update.source) {
+        match append_download(update, candidate, &mut data).await {
+            Ok(()) => return Ok(data),
+            Err(e) => last = e,
+        }
+    }
+    Err(format!("{last}，请切换更新线路或稍后重试"))
 }
 
 #[tauri::command]
-pub(super) async fn install_update(app: AppHandle, webview: Webview, version: String) -> Reply<()> {
+pub(super) async fn install_update(
+    app: AppHandle,
+    webview: Webview,
+    version: String,
+    source: Source,
+) -> Reply<()> {
     let _lock = DOWNLOAD.try_lock().map_err(|_| "更新正在进行中")?;
     // Re-resolve on the native side. Never accept a path, URL or hash from the webview.
-    let update = check_update()
+    let update = check_update(source)
         .await?
         .filter(|u| u.version == version)
         .ok_or("版本已变化，请重新检查")?;
@@ -172,7 +284,7 @@ pub(super) async fn install_update(app: AppHandle, webview: Webview, version: St
             .await
             .is_ok_and(|data| valid(&update, &data));
     if !cached {
-        let data = download(&update).await?;
+        let data = download(&update, source).await?;
         tokio::fs::write(&file, data)
             .await
             .map_err(|_| "无法写入安装包，请检查可用空间")?;
@@ -246,8 +358,46 @@ mod tests {
                 .await
                 .unwrap();
             let update = select(release, "0.0.0", android).unwrap().unwrap();
-            let data = download(&update).await.unwrap();
+            let data = download(&update, Source::Auto).await.unwrap();
             assert!(valid(&update, &data));
+        }
+    }
+
+    #[test]
+    fn source_policy() {
+        assert_eq!(
+            Source::Auto.metadata(true),
+            &[Source::Github, Source::Proxy, Source::Backup]
+        );
+        for source in [
+            Source::Auto,
+            Source::Proxy,
+            Source::Backup,
+            Source::Github,
+            Source::Net,
+        ] {
+            assert_eq!(source.metadata(false), &[Source::Github]);
+        }
+        assert_eq!(
+            Source::Auto.assets(Source::Proxy),
+            vec![Source::Proxy, Source::Github, Source::Backup, Source::Net]
+        );
+        assert_eq!(Source::Github.assets(Source::Github), vec![Source::Github]);
+        assert!(serde_json::from_str::<Source>(r#""https://example.com""#).is_err());
+    }
+
+    #[tokio::test]
+    #[ignore = "live Android mirror check without installing"]
+    async fn mirror_assets_match_official_digest() {
+        let release = fetch_release(Source::Github).await.unwrap();
+        let official = select(release, "0.0.0", true).unwrap().unwrap();
+        for source in [Source::Proxy, Source::Backup] {
+            let mirrored = select(fetch_release(source).await.unwrap(), "0.0.0", true)
+                .unwrap()
+                .unwrap();
+            assert_eq!(mirrored.sha256, official.sha256);
+            download(&official, source).await.unwrap();
+            println!("{source:?} verified");
         }
     }
 
