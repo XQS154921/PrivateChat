@@ -155,9 +155,9 @@ export function Conversation({
           {message.state === "recalled" ? <div className="recalled-note">{message.body}</div> :
           <div className={`message-row ${message.mine ? "mine" : "theirs"}`}>
             <span className={`avatar message-avatar ${message.mine ? "avatar-self" : avatarTone(peer)}`}
-              aria-hidden="true">{message.mine && avatar ? <img src={avatar} alt=""/> : initial(message.mine ? localName : active.members?.length ? message.body : peerName)}</span>
+              aria-hidden="true">{message.mine && avatar ? <img src={avatar} alt=""/> : initial(message.mine ? localName : active.members?.length ? message.author || message.body : peerName)}</span>
             <div className={`bubble-wrap ${message.mine ? "own-bubble-wrap" : ""}`}>
-              {message.file ? <div className="message-bubble"><AttachmentCard gallery={messages} message={message} act={act} working={working.includes(message.file.id)}/></div> : actions.textBubble(message)}
+              {message.file ? <div className="message-bubble">{message.author && <span className="group-author">{message.author}</span>}<AttachmentCard gallery={messages} message={message} act={act} working={working.includes(message.file.id)}/></div> : actions.textBubble(message)}
               <div className="message-time">
                 {clock(message.at)}
                 {message.mine && !message.file && (

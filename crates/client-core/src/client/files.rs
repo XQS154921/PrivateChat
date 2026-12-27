@@ -114,7 +114,7 @@ impl Client {
             .get(&id)
             .map(|status| status.received.load(Ordering::Relaxed));
         let recipients =
-            db.query_row("SELECT COUNT(*) FROM messages WHERE file=?", [&id], |r| {
+            db.query_row("SELECT coalesce((SELECT recipients FROM room_files WHERE file=?1),COUNT(*)) FROM messages WHERE file=?1", [&id], |r| {
                 r.get(0)
             })?;
         let state = if task.outgoing && task.state == "staged" && task.expires <= now() {
@@ -162,16 +162,25 @@ impl Client {
         image: bool,
         thumbnail: Option<&[u8]>,
     ) -> Result<String> {
+        let group = peers.iter().any(|p| p.starts_with("group:"));
+        if group && peers.len() != 1 {
+            return Err(RelayError::InvalidRecipients.into());
+        }
         let unique: std::collections::HashSet<_> = peers.iter().collect();
         if unique.len() != peers.len() || !(1..=1000).contains(&peers.len()) {
             return Err(RelayError::InvalidRecipients.into());
         }
-        {
+        let staged_for = {
             let db = self.db()?;
-            for peer in peers {
-                Self::address(&db, peer)?;
+            if group {
+                self.room_targets(&db, &peers[0])?
+            } else {
+                for peer in peers {
+                    Self::address(&db, peer)?;
+                }
+                Vec::new()
             }
-        }
+        };
         let id = Uuid::new_v4().to_string();
         let path = self.path(&id, "out");
         let spool = File::create_new(&path)?;
@@ -188,7 +197,18 @@ impl Client {
                 params![id, serde_json::to_vec(&desc)?, now() + 7 * 86400],
             )?;
             for peer in peers {
-                Self::address(&tx, peer)?;
+                if group {
+                    if self.room_targets(&tx, peer)? != staged_for {
+                        return Err(Error::Input("加密期间群成员发生变更，请确认名单后重新发送"));
+                    }
+                    let count = staged_for.len();
+                    tx.execute(
+                        "INSERT INTO room_files(file,recipients) VALUES(?,?)",
+                        params![id, count],
+                    )?;
+                } else {
+                    Self::address(&tx, peer)?;
+                }
                 tx.execute("INSERT INTO messages(peer,mid,mine,body,at,state,file,expires) VALUES(?,?,1,?,?,'queued',?,?)",params![peer,Uuid::new_v4().to_string(),desc.name,now(),id,now()+7*86400])?;
             }
             tx.commit()?;
@@ -201,10 +221,13 @@ impl Client {
         result.map(|_| id)
     }
     fn update_file(&self, id: &str, state: &str, progress: u64) -> Result<()> {
-        self.db()?.execute(
-            "UPDATE files SET state=?,progress=? WHERE id=?",
+        let changed=self.db()?.execute(
+            "UPDATE files SET state=?1,progress=?2 WHERE id=?3 AND (?1<>'staged' OR state='staged')",
             params![state, progress, id],
         )?;
+        if changed == 0 {
+            return Err(Error::Input("传输已取消"));
+        }
         Ok(())
     }
     pub async fn run_transfer(&self, id: &str) -> Result<()> {
@@ -262,10 +285,28 @@ impl Client {
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
+        if targets.is_empty() {
+            return Err(Error::Input("群成员已变更或附件已取消，请重新发送"));
+        }
         let remote = if let Some(remote) = &task.remote {
             remote.clone()
         } else {
-            let peers = targets.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>();
+            let peers = if targets[0].0.starts_with("group:") {
+                if !self.owns_room(&targets[0].0)? {
+                    self.sync_before_group_send().await?;
+                }
+                let db = self.db()?;
+                if !db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM messages WHERE file=? AND state='queued')",
+                    [id],
+                    |r| r.get::<_, bool>(0),
+                )? {
+                    return Err(Error::Input("群名单已变化，请重新发送"));
+                }
+                self.room_targets(&db, &targets[0].0)?
+            } else {
+                targets.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>()
+            };
             let remote = me
                 .relay
                 .create_file(&me.account.mailbox, task.descriptor.size, &peers)
@@ -288,6 +329,11 @@ impl Client {
         for (peer, mid) in targets {
             if paused.load(Ordering::Relaxed) {
                 return Ok(());
+            }
+            if peer.starts_with("group:") {
+                self.deliver_room_file(&peer, &mid, remote, task.descriptor.clone())
+                    .await?;
+                continue;
             }
             self.dispatch(
                 &peer,

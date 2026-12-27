@@ -197,17 +197,58 @@ fn valid(update: &Update, data: &[u8]) -> bool {
     data.len() as u64 == update.size && format!("{:x}", Sha256::digest(data)) == update.sha256
 }
 
+#[derive(Clone, Serialize)]
+pub(super) struct Progress {
+    phase: &'static str,
+    source: Source,
+    bytes: usize,
+    total: u64,
+}
+type ProgressChannel = tauri::ipc::Channel<Progress>;
+
+fn report(
+    channel: Option<&ProgressChannel>,
+    update: &Update,
+    source: Source,
+    phase: &'static str,
+    bytes: usize,
+) {
+    if let Some(channel) = channel {
+        let _ = channel.send(Progress {
+            phase,
+            source,
+            bytes,
+            total: update.size,
+        });
+    }
+}
+
 // Preserve verified-length progress between sources. A server that ignores
 // Range returns a complete 200 response, so restart instead of appending it.
-async fn append_download(update: &Update, source: Source, data: &mut Vec<u8>) -> Reply<()> {
+async fn append_download(
+    update: &Update,
+    source: Source,
+    data: &mut Vec<u8>,
+    channel: Option<&ProgressChannel>,
+) -> Reply<()> {
     let mut request = http()?.get(source.url(&update.url));
     if !data.is_empty() {
         request = request.header(reqwest::header::RANGE, format!("bytes={}-", data.len()));
     }
-    let mut response = tokio::time::timeout(Duration::from_secs(15), request.send())
+    let response = tokio::time::timeout(Duration::from_secs(15), request.send())
         .await
         .map_err(|_| "连接更新线路超时")?
         .map_err(|_| "下载失败，请检查网络")?;
+    read_package(response, update, source, data, channel).await
+}
+
+async fn read_package(
+    mut response: reqwest::Response,
+    update: &Update,
+    source: Source,
+    data: &mut Vec<u8>,
+    channel: Option<&ProgressChannel>,
+) -> Reply<()> {
     match response.status().as_u16() {
         200 => data.clear(),
         206 => {
@@ -223,12 +264,18 @@ async fn append_download(update: &Update, source: Source, data: &mut Vec<u8>) ->
         }
         _ => return Err("此线路的安装包暂不可用".into()),
     }
+    report(channel, update, source, "downloading", data.len());
+    let mut tick = std::time::Instant::now();
     while let Some(chunk) = response.chunk().await.map_err(|_| "下载中断，请重试")? {
         if (data.len() + chunk.len()) as u64 > update.size {
             data.clear();
             return Err("安装包大小不符".into());
         }
         data.extend_from_slice(&chunk);
+        if tick.elapsed() >= Duration::from_millis(160) {
+            report(channel, update, source, "downloading", data.len());
+            tick = std::time::Instant::now();
+        }
         if data.len() as u64 == update.size {
             break;
         }
@@ -236,6 +283,7 @@ async fn append_download(update: &Update, source: Source, data: &mut Vec<u8>) ->
     if (data.len() as u64) < update.size {
         return Err("安装包下载不完整".into());
     }
+    report(channel, update, source, "verifying", data.len());
     if !valid(update, data) {
         data.clear();
         return Err("安装包校验失败，已停止安装".into());
@@ -243,11 +291,22 @@ async fn append_download(update: &Update, source: Source, data: &mut Vec<u8>) ->
     Ok(())
 }
 
-async fn download(update: &Update, source: Source) -> Reply<Vec<u8>> {
+async fn download(
+    update: &Update,
+    source: Source,
+    channel: Option<&ProgressChannel>,
+) -> Reply<Vec<u8>> {
     let mut data = Vec::with_capacity(update.size as usize);
     let mut last = String::from("无可用线路");
-    for candidate in source.assets(update.source) {
-        match append_download(update, candidate, &mut data).await {
+    for (i, candidate) in source.assets(update.source).into_iter().enumerate() {
+        report(
+            channel,
+            update,
+            candidate,
+            if i == 0 { "connecting" } else { "switching" },
+            data.len(),
+        );
+        match append_download(update, candidate, &mut data, channel).await {
             Ok(()) => return Ok(data),
             Err(e) => last = e,
         }
@@ -261,6 +320,7 @@ pub(super) async fn install_update(
     webview: Webview,
     version: String,
     source: Source,
+    progress: ProgressChannel,
 ) -> Reply<()> {
     let _lock = DOWNLOAD.try_lock().map_err(|_| "更新正在进行中")?;
     // Re-resolve on the native side. Never accept a path, URL or hash from the webview.
@@ -284,11 +344,18 @@ pub(super) async fn install_update(
             .await
             .is_ok_and(|data| valid(&update, &data));
     if !cached {
-        let data = download(&update, source).await?;
+        let data = download(&update, source, Some(&progress)).await?;
         tokio::fs::write(&file, data)
             .await
             .map_err(|_| "无法写入安装包，请检查可用空间")?;
     }
+    report(
+        Some(&progress),
+        &update,
+        update.source,
+        "installing",
+        update.size as usize,
+    );
     #[cfg(target_os = "android")]
     {
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -358,9 +425,69 @@ mod tests {
                 .await
                 .unwrap();
             let update = select(release, "0.0.0", android).unwrap().unwrap();
-            let data = download(&update, Source::Auto).await.unwrap();
+            let data = download(&update, Source::Auto, None).await.unwrap();
             assert!(valid(&update, &data));
         }
+    }
+
+    #[tokio::test]
+    async fn progress_follows_received_bytes_when_changing_sources() {
+        use std::io::{Read, Write};
+        use tauri::ipc::InvokeResponseBody;
+        let update = select(
+            release("PrivateChat-Android-ARM64-1.10.0-signed.apk"),
+            "1.9.0",
+            true,
+        )
+        .unwrap()
+        .unwrap();
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/asset", socket.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for reply in [
+                "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\na",
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 1-2/3\r\nContent-Length: 2\r\nConnection: close\r\n\r\nbc",
+            ]{
+                let (mut stream,_)=socket.accept().unwrap();
+                let mut request=[0;1024];
+                assert!(stream.read(&mut request).unwrap()>0);
+                stream.write_all(reply.as_bytes()).unwrap();
+            }
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        let channel = ProgressChannel::new(move |body| {
+            if let InvokeResponseBody::Json(json) = body {
+                tx.send(serde_json::from_str::<serde_json::Value>(&json).unwrap())
+                    .unwrap();
+            }
+            Ok(())
+        });
+        let http = Http::builder().no_proxy().build().unwrap();
+        let mut data = vec![];
+        let first = http.get(&url).send().await.unwrap();
+        assert!(
+            read_package(first, &update, Source::Github, &mut data, Some(&channel))
+                .await
+                .is_err()
+        );
+        assert_eq!(data, b"a");
+        let second = http
+            .get(url)
+            .header("Range", "bytes=1-")
+            .send()
+            .await
+            .unwrap();
+        read_package(second, &update, Source::Proxy, &mut data, Some(&channel))
+            .await
+            .unwrap();
+        server.join().unwrap();
+        let events: Vec<_> = rx.try_iter().collect();
+        assert!(events
+            .iter()
+            .any(|e| e["source"] == "proxy" && e["bytes"] == 1 && e["total"] == 3));
+        assert_eq!(events.last().unwrap()["phase"], "verifying");
+        assert_eq!(events.last().unwrap()["bytes"], 3);
+        assert_eq!(data, b"abc");
     }
 
     #[test]
@@ -396,7 +523,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(mirrored.sha256, official.sha256);
-            download(&official, source).await.unwrap();
+            download(&official, source, None).await.unwrap();
             println!("{source:?} verified");
         }
     }

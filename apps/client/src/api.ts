@@ -1,13 +1,13 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 
-export type Contact = { members?: string[]; look?:string|null; mailboxId: string; displayName: string; last: string; time: number; unread: number };
+export type Contact = { memberIds?:string[]; pendingMembers?:[string,string][]; pendingChanges?:number; members?: string[]; look?:string|null; mailboxId: string; displayName: string; last: string; time: number; unread: number };
 export type ContactRequest = { members?: string[]; mailboxId: string; displayName: string; time: number };
 export type Snapshot = { relayUrl: string | null; displayName: string | null; mailboxId: string | null; contacts: Contact[]; requests: ContactRequest[]; pending: number };
 export type FileView = {
   id: string; thumbnail?: boolean; image: boolean; size: number; progress: number; active: boolean; recipients: number;
   state: "excluded" | "offered" | "partial" | "saved" | "received" | "staged" | "sent" | "revoked" | "gone" | "expired";
 };
-export type Message = { seq: number; at: number; body: string; mine: boolean; state: string; file: FileView | null };
+export type Message = { author?:string|null; seq: number; at: number; body: string; mine: boolean; state: string; file: FileView | null };
 export const preview = !isTauri();
 export const empty: Snapshot = { mailboxId: null, relayUrl: null, displayName: null, contacts: [], requests: [], pending: 0 };
 export const call = <T,>(cmd: string, args?: Record<string, unknown>) => {

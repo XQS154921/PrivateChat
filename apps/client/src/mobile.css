@@ -99,3 +99,13 @@
   min-width:0; max-width:44%; min-height:38px; border:1px solid var(--line);
   border-radius:10px; background:var(--canvas); color:var(--ink); padding:0 6px;
 }
+
+.update-progress { margin:4px 0 14px; padding:14px; border:1px solid var(--line); border-radius:14px; background:var(--canvas); font-variant-numeric:tabular-nums; }
+.update-progress > div { display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+.update-progress b { color:var(--accent); }
+.update-progress small { color:var(--muted); }
+.update-progress progress { display:block; width:100%; height:9px; margin:12px 0; accent-color:var(--accent); appearance:none; border:0; }
+.update-progress progress::-webkit-progress-bar { background:var(--line); border-radius:10px; }
+.update-progress progress::-webkit-progress-value { background:var(--accent); border-radius:10px; transition:width .14s linear; }
+.release-notes { max-height:28dvh; overflow:auto; overflow-wrap:anywhere; margin:8px 0 14px; line-height:1.65; font-size:.9rem; color:var(--muted); }
+.release-notes strong { display:block; margin:8px 0 4px; color:var(--ink); }

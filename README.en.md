@@ -2,7 +2,7 @@
 
 [![简体中文](docs/lang-zh-off.svg)](README.md) [![English](docs/lang-en-on.svg)](README.en.md)
 
-A self-hosted Rust relay and shared Rust client core for a Tauri 2 Windows/Android messenger. The client includes encrypted direct messaging, text groups, incoming contact requests, local SQLite state, and targeted resumable encrypted file delivery. It is an early release, not independently audited or suitable for high-risk communications.
+A self-hosted Rust relay and shared Rust client core for a Tauri 2 Windows/Android messenger. The client includes encrypted direct messaging, group messaging, incoming contact requests, local SQLite state, and targeted resumable encrypted file delivery. It is an early release, not independently audited or suitable for high-risk communications.
 
 **[Download the latest release](https://github.com/XQS154921/PrivateChat/releases/latest)** · [Deployment](deploy/README.md) · [Themes](docs/themes.md) · [Plugins](docs/plugins.md)
 
@@ -34,13 +34,13 @@ apt-get update && apt-get install -y ca-certificates curl && f=$(mktemp) && curl
 
 - A device is its own identity; no phone/email registration and no history synchronization.
 - Windows and Android clients share the same Rust client core.
-- One-to-one text and targeted file/image delivery are implemented. Group chat/administration and group key management remain planned, not implemented.
+- Groups support text, images and files. Each encrypted attachment is uploaded once and its delivery information is encrypted separately for each recipient.
 - Adding one PC2 address card sends an encrypted contact request; the recipient can accept or ignore it. Wait for acceptance before sending messages or files. Earlier messages may be discarded. Adding a card or accepting a request trusts its initial public key without independent identity confirmation. Existing contacts, including previously unconfirmed ones, become active on upgrade.
 - Messages and files remain encrypted. The relay records member display names, public device IDs, public keys and recent activity. Registered devices can list members and see approximate online status.
 - Undelivered messages and file sessions expire seven days after creation. A message is deleted after its recipient acknowledges durable local receipt.
 - Files go to explicitly selected device mailboxes. Each selected recipient can download only until that device acknowledges completion. The object is removed after all selected devices complete, or sooner if the sender deletes it.
 - Files are chunked at 8 MiB, resumable by querying uploaded chunk status, with a hard 10 GiB object limit.
-- Planned group limits at creation: 5 / 10 / 50 / 100 / 500 / 1,000 device identities. The relay does not implement group creation, QQ-like owner/admin/member management, membership, or MLS/key updates.
+- Group owners manage the roster in the client. Other members can propose invitations for owner approval. The relay stores encrypted deliveries.
 
 ## Repository layout
 
@@ -90,7 +90,7 @@ See the protocol document for payloads and authorization. WebSockets/push notifi
 
 ## Security and deployment
 
-Text groups support 3–16 devices on the same relay without requiring mutual contacts. Select at least two other devices when creating a group. Recipients can review the roster before accepting. All participants need a group-capable client. Each message is encrypted separately for every device on the fixed invitation list, including devices that have not accepted yet. Declining or disabling a group only affects the local device. Create a new group to exclude a device.
+Create a group with 3–16 devices on one relay without adding mutual contacts. The invitation list includes recipients who have not yet accepted. Upgrade every participating client before changing membership. Removal takes effect as each device receives the new roster. Older clients and devices missing an update may still use the previous list. Previously delivered content remains accessible. Resend pending content after a roster change.
 
 Mailboxes use random 256-bit bearer tokens; only SHA-256 token hashes are stored. Clients use one-shot authenticated HPKE with pinned device keys and per-file authenticated chunk encryption. This protocol has not received an independent security audit and does not provide forward secrecy, or key recovery/rotation. The client stores its private key, bearer tokens, contacts, messages and received files locally without app-layer encryption, per the stated preference. Protect the Windows/Android user profile and device; relay operators can still observe recipient IDs, sizes, timing, IP/network metadata and traffic patterns. Rate limiting, production backups/monitoring and deployment hardening are not implemented.
 

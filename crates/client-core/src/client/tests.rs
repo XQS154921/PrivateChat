@@ -1013,3 +1013,148 @@ async fn group_reply_before_invite_is_scoped_and_deduplicated() {
     assert!(c.notification_preview(seq).unwrap().is_none());
     assert_eq!(c.unread_summary().unwrap().0, 0);
 }
+
+#[tokio::test]
+async fn group_member_changes_and_shared_attachments() {
+    let (dir, a, b, c) = devices().await;
+    let d = Client::open(dir.path().join("fourth")).unwrap();
+    d.enroll(&a.session().unwrap().account.origin, "成员四", TOKEN)
+        .await
+        .unwrap();
+    for user in [&b, &c, &d] {
+        user.sync_members(false).await.unwrap();
+    }
+    let who = |u: &Client| u.session().unwrap().address.id.to_string();
+    let (id, seq) = a
+        .create_group("附件测试".into(), vec![who(&b), who(&c)])
+        .await
+        .unwrap();
+    a.send_text(seq).await.unwrap();
+    for user in [&b, &c] {
+        user.poll().await.unwrap();
+        user.respond_group(id.clone(), true).await.unwrap();
+    }
+    let data = b"example file";
+    let upload = |u: &Client, image: bool| {
+        u.stage_with_thumbnail(
+            std::slice::from_ref(&id),
+            &data[..],
+            data.len() as u64,
+            if image {
+                "photo.jpg".into()
+            } else {
+                "file.txt".into()
+            },
+            image,
+            image.then_some(&b"thumbnail"[..]),
+        )
+        .unwrap()
+    };
+    let file = upload(&b, false);
+    b.run_transfer(&file).await.unwrap();
+    let remote = remote_id(&b, &file);
+    assert_eq!(
+        b.history(&id, None)
+            .unwrap()
+            .last()
+            .unwrap()
+            .file
+            .as_ref()
+            .unwrap()
+            .recipients,
+        2
+    );
+    for user in [&a, &c] {
+        user.poll().await.unwrap();
+        let fid = file_id(user, &id);
+        assert_eq!(remote_id(user, &fid), remote);
+        assert!(user
+            .history(&id, None)
+            .unwrap()
+            .last()
+            .unwrap()
+            .author
+            .as_ref()
+            .unwrap()
+            .contains("手机"));
+        user.run_transfer(&fid).await.unwrap();
+        assert_eq!(fs::read(user.saved_file(&fid).unwrap().path).unwrap(), data);
+    }
+    assert!(b
+        .change_group(id.clone(), "remove".into(), vec![who(&c)])
+        .await
+        .is_err());
+    assert!(a
+        .change_group(id.clone(), "remove".into(), vec![who(&a)])
+        .await
+        .is_err());
+    b.change_group(id.clone(), "invite".into(), vec![who(&d)])
+        .await
+        .unwrap();
+    a.poll().await.unwrap();
+    assert_eq!(a.snapshot().unwrap().contacts[0].pending_members.len(), 1);
+    assert!(d.snapshot().unwrap().requests.is_empty());
+    let stale = upload(&c, false);
+    a.change_group(id.clone(), "invite".into(), vec![who(&d)])
+        .await
+        .unwrap();
+    d.poll().await.unwrap();
+    d.respond_group(id.clone(), true).await.unwrap();
+    assert_eq!(d.history(&id, None).unwrap().len(), 1);
+    for user in [&b, &c] {
+        user.poll().await.unwrap();
+        assert_eq!(user.snapshot().unwrap().contacts[0].members.len(), 4);
+    }
+    assert!(c.run_transfer(&stale).await.is_err());
+    let pic = upload(&d, true);
+    d.run_transfer(&pic).await.unwrap();
+    for user in [&a, &b, &c] {
+        user.poll().await.unwrap();
+        let fid = file_id(user, &id);
+        assert_eq!(
+            user.incoming_thumbnail(&fid).unwrap().unwrap(),
+            b"thumbnail"
+        );
+        user.run_transfer(&fid).await.unwrap();
+        assert_eq!(fs::read(user.saved_file(&fid).unwrap().path).unwrap(), data);
+    }
+    a.change_group(id.clone(), "remove".into(), vec![who(&c)])
+        .await
+        .unwrap();
+    c.poll().await.unwrap();
+    assert!(c.snapshot().unwrap().contacts.is_empty());
+    assert!(c.queue_text(&id, "no permission").is_err());
+    let stale = b.queue_text(&id, "成员尚未同步").unwrap();
+    assert!(b.send_text(stale).await.is_err());
+    assert!(pending(&c).await.is_empty());
+    b.send_text(b.queue_text(&id, "新消息").unwrap())
+        .await
+        .unwrap();
+    assert!(pending(&c).await.is_empty());
+    let next = upload(&b, false);
+    b.run_transfer(&next).await.unwrap();
+    assert!(pending(&c).await.is_empty());
+    a.change_group(id.clone(), "invite".into(), vec![who(&c)])
+        .await
+        .unwrap();
+    c.poll().await.unwrap();
+    c.respond_group(id.clone(), true).await.unwrap();
+    assert_eq!(c.snapshot().unwrap().contacts[0].members.len(), 4);
+    assert_eq!(c.unread_summary().unwrap().0, 1);
+    assert!(!c
+        .history(&id, None)
+        .unwrap()
+        .iter()
+        .any(|m| m.body.ends_with("新消息")));
+    let before = c.history(&id, None).unwrap().len();
+    a.change_group(id.clone(), "remove".into(), vec![who(&c)])
+        .await
+        .unwrap();
+    c.poll().await.unwrap();
+    a.change_group(id.clone(), "invite".into(), vec![who(&c)])
+        .await
+        .unwrap();
+    c.poll().await.unwrap();
+    c.respond_group(id.clone(), false).await.unwrap();
+    assert_eq!(c.history(&id, None).unwrap().len(), before);
+}

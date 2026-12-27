@@ -112,6 +112,9 @@ pub struct ServerMember {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Contact {
+    pub member_ids: Vec<String>,
+    pub pending_members: Vec<(String, String)>,
+    pub pending_changes: usize,
     pub members: Vec<String>,
     pub mailbox_id: String,
     pub display_name: String,
@@ -244,6 +247,11 @@ impl Client {
         }
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS rooms(peer TEXT PRIMARY KEY,roster TEXT NOT NULL,status INTEGER NOT NULL,created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS room_updates(room TEXT,recipient TEXT,packet BLOB,PRIMARY KEY(room,recipient));
+CREATE TABLE IF NOT EXISTS room_proposals(room TEXT,candidate TEXT,requester TEXT,PRIMARY KEY(room,candidate));
+CREATE TABLE IF NOT EXISTS room_files(file TEXT PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE, recipients INTEGER,author TEXT);
+CREATE TABLE IF NOT EXISTS room_rejoin(room TEXT PRIMARY KEY, last_seq INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS room_future(room TEXT, revision INTEGER, sender TEXT, mid TEXT, payload BLOB, expires INTEGER,PRIMARY KEY(room,sender,mid));
 CREATE TABLE IF NOT EXISTS room_early(room TEXT, sender TEXT, mid TEXT, body TEXT, expires INTEGER, PRIMARY KEY(room,sender,mid));
 CREATE TABLE IF NOT EXISTS room_sent(seq INTEGER REFERENCES messages(seq) ON DELETE CASCADE,recipient TEXT,PRIMARY KEY(seq,recipient));
 CREATE TABLE IF NOT EXISTS peer_looks(peer TEXT PRIMARY KEY, look TEXT NOT NULL);
@@ -539,6 +547,17 @@ CREATE TABLE IF NOT EXISTS peer_looks(peer TEXT PRIMARY KEY, look TEXT NOT NULL)
         while let Some(r) = rows.next()? {
             let mailbox_id: String = r.get(0)?;
             contacts.push(Contact {
+                member_ids: Self::room_ids(&db, &mailbox_id)?,
+                pending_members: Self::proposals(&db, &mailbox_id)?,
+                pending_changes: if mailbox_id.starts_with("group:") {
+                    db.query_row(
+                        "SELECT count(*) FROM room_updates WHERE room=?",
+                        [&mailbox_id],
+                        |r| r.get(0),
+                    )?
+                } else {
+                    0
+                },
                 members: Self::room_names(&db, &mailbox_id)?,
                 mailbox_id,
                 display_name: r.get(1)?,

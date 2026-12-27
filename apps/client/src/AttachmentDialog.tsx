@@ -14,12 +14,13 @@ type Props = {
   mode: AttachmentMode;
   peer: string;
   contacts: Contact[];
+  room?: Contact;
   remarks: ContactRemarks;
   onClose: () => void;
   onEnqueued: (id: string) => void;
 };
 
-export function AttachmentDialog({ ref, mode, peer, contacts, remarks, onClose, onEnqueued }: Props) {
+export function AttachmentDialog({ ref, mode, peer, contacts, room, remarks, onClose, onEnqueued }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const operation = useRef(false);
   const [phase, setPhase] = useState<"choosing" | "staging" | null>(null);
@@ -30,7 +31,10 @@ export function AttachmentDialog({ ref, mode, peer, contacts, remarks, onClose, 
   const [status, setStatus] = useState("");
   const image = mode === "image";
   const ItemIcon = image ? Image : FileLock2;
-  const recipients = contacts.filter(contact => image ? contact.mailboxId === peer : targets.includes(contact.mailboxId)).map(contact => contact.mailboxId);
+  const group = peer.startsWith("group:");
+  const [initialRoster] = useState(room?.memberIds?.join(","));
+  const changed = group && (!room || initialRoster!==room.memberIds?.join(","));
+  const recipients = changed ? [] : group ? [peer] : contacts.filter(contact => image ? contact.mailboxId === peer : targets.includes(contact.mailboxId)).map(contact => contact.mailboxId);
 
   useEffect(() => {
     const node = dialog.current;
@@ -112,7 +116,7 @@ export function AttachmentDialog({ ref, mode, peer, contacts, remarks, onClose, 
     </> : <>
     <header className="dialog-head">
       <span className="dialog-icon"><ItemIcon size={20} aria-hidden="true"/></span>
-      <div><h2 id="attachment-dialog-title">{image ? "发送图片" : "发送文件"}</h2><p>可多选，确认后统一发送。</p></div>
+      <div><h2 id="attachment-dialog-title">{image ? "发送图片" : "发送文件"}</h2><p>{group ? "发至「"+room?.displayName+"」 · "+Math.max(0,(room?.memberIds?.length??1)-1)+" 位受邀成员" : "可多选，确认后统一发送。"}</p></div>
       <button className="icon-button dialog-close" aria-label="关闭" disabled={!!phase} onClick={close}><X size={19} aria-hidden="true"/></button>
     </header>
     <div className="dialog-form attachment-draft">
@@ -136,7 +140,7 @@ export function AttachmentDialog({ ref, mode, peer, contacts, remarks, onClose, 
           </li>)}
         </ul>}
       </section>
-      {!image && <fieldset className="attachment-recipients" disabled={!!phase}>
+      {!image && !group && <fieldset className="attachment-recipients" disabled={!!phase}>
         <legend>收件人</legend>
         <div className="recipient-list">
           {contacts.map(contact => {
@@ -153,6 +157,7 @@ export function AttachmentDialog({ ref, mode, peer, contacts, remarks, onClose, 
           })}
         </div>
       </fieldset>}
+      {changed && <p role="alert" className="form-error">群成员已变更，请关闭后重新选择。</p>}
       <p className="field-help">每项最多 10 GiB，附件会逐项加密。</p>
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="attachment-status" role="status">{status}</div>

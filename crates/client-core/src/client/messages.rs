@@ -3,6 +3,7 @@ use crate::crypto::Attachment;
 
 #[derive(Serialize)]
 pub struct Message {
+    pub author: Option<String>,
     pub seq: i64,
     pub mine: bool,
     pub body: String,
@@ -28,6 +29,29 @@ pub(super) struct Envelope {
 pub(super) enum Content {
     Text(String),
     GroupInvite(super::groups::Room),
+    RoomText {
+        group: String,
+        revision: u64,
+        text: String,
+    },
+    GroupFile {
+        group: String,
+        revision: u64,
+        remote: Uuid,
+        descriptor: Attachment,
+    },
+    GroupRoster {
+        group: String,
+        room: super::groups::Room,
+    },
+    GroupRemoved {
+        group: String,
+        revision: u64,
+    },
+    GroupPropose {
+        group: String,
+        ids: Vec<Uuid>,
+    },
     GroupText {
         group: String,
         text: String,
@@ -111,6 +135,15 @@ impl Client {
             }
             let id: Option<String> = row.get(5)?;
             messages.push(Message {
+                author: if peer.starts_with("group:") && id.is_some() {
+                    db.query_row("SELECT author FROM room_files WHERE file=?", [&id], |r| {
+                        r.get(0)
+                    })
+                    .optional()?
+                    .flatten()
+                } else {
+                    None
+                },
                 seq: row.get(0)?,
                 mine: row.get(1)?,
                 body: row.get(2)?,
@@ -176,10 +209,19 @@ impl Client {
             return Ok(None);
         };
         let text = if let Some(id) = file {
+            let author: Option<String> = db
+                .query_row("SELECT author FROM room_files WHERE file=?", [&id], |r| {
+                    r.get(0)
+                })
+                .optional()?
+                .flatten();
+            let prefix = author
+                .map(|a| format!("{}：", a.rsplit_once(" · ").map_or(a.as_str(), |(n, _)| n)))
+                .unwrap_or_default();
             if self.file_view(&db, id)?.image {
-                "[图片]".into()
+                format!("{prefix}[图片]")
             } else {
-                format!("[文件] {body}")
+                format!("{prefix}[文件] {body}")
             }
         } else if peer.starts_with("group:") {
             if let Some((sender, text)) = body.split_once('\n') {
@@ -244,6 +286,22 @@ impl Client {
         Ok(db.last_insert_rowid())
     }
     pub async fn send_text(&self, seq: i64) -> Result<()> {
+        let peer: Option<String> = self
+            .db()?
+            .query_row(
+                "SELECT peer FROM messages WHERE seq=? AND peer LIKE 'group:%'",
+                [seq],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(peer) = peer {
+            if !self.owns_room(&peer)? {
+                self.sync_before_group_send().await?;
+            }
+        }
+        self.send_queued(seq).await
+    }
+    async fn send_queued(&self, seq: i64) -> Result<()> {
         let (peer,mid,text):(String,String,String)=self.db()?.query_row(
             "SELECT peer,mid,body FROM messages WHERE seq=? AND file IS NULL AND mine=1 AND state='queued' AND expires>?",
             params![seq,now()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))
@@ -383,7 +441,13 @@ impl Client {
         };
         if matches!(
             envelope.content,
-            Content::GroupInvite(_) | Content::GroupText { .. }
+            Content::GroupInvite(_)
+                | Content::GroupText { .. }
+                | Content::GroupFile { .. }
+                | Content::RoomText { .. }
+                | Content::GroupRoster { .. }
+                | Content::GroupRemoved { .. }
+                | Content::GroupPropose { .. }
         ) {
             return Self::receive_group(db, me, address, envelope);
         }
@@ -464,7 +528,13 @@ impl Client {
         };
         if matches!(
             envelope.content,
-            Content::GroupInvite(_) | Content::GroupText { .. }
+            Content::GroupInvite(_)
+                | Content::GroupText { .. }
+                | Content::GroupFile { .. }
+                | Content::RoomText { .. }
+                | Content::GroupRoster { .. }
+                | Content::GroupRemoved { .. }
+                | Content::GroupPropose { .. }
         ) {
             return Self::receive_group(db, me, sender, envelope);
         }
@@ -490,6 +560,7 @@ impl Client {
         let mut db = self.db()?;
         let tx = db.transaction()?;
         tx.execute("DELETE FROM room_early WHERE expires<=?", [now()])?;
+        tx.execute("DELETE FROM room_future WHERE expires<=?", [now()])?;
         tx.execute("DELETE FROM pending WHERE expires<=?", [now()])?;
         let packets = {
             let mut q=tx.prepare("SELECT p.id,p.peer,p.packet,EXISTS(SELECT 1 FROM contacts c WHERE c.peer=p.peer AND c.removed=0) FROM pending p WHERE packet IS NOT NULL ORDER BY p.rowid LIMIT 32")?;
@@ -518,6 +589,18 @@ impl Client {
         Ok(added)
     }
     pub async fn poll(&self) -> Result<usize> {
+        Ok(self.read_inbox(true).await?.0)
+    }
+    pub(super) async fn sync_before_group_send(&self) -> Result<()> {
+        for _ in 0..33 {
+            if self.read_inbox(false).await?.1 {
+                return Ok(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        }
+        Err(Error::Input("正在同步群名单，请稍后重试"))
+    }
+    async fn read_inbox(&self, flush: bool) -> Result<(usize, bool)> {
         let _guard = self.sync.lock().await;
         // Android's service and WebView can overlap while changing foreground state.
         let lock = std::fs::File::options()
@@ -527,7 +610,7 @@ impl Client {
             .open(self.dir.join("poll.lock"))?;
         match lock.try_lock() {
             Ok(()) => (),
-            Err(std::fs::TryLockError::WouldBlock) => return Ok(0),
+            Err(std::fs::TryLockError::WouldBlock) => return Ok((0, false)),
             Err(std::fs::TryLockError::Error(err)) => return Err(err.into()),
         }
         let me = self.session()?;
@@ -538,6 +621,7 @@ impl Client {
             .relay
             .poll_ciphertext(&me.account.mailbox, cursor, 32)
             .await?;
+        let drained = page.messages.len() < 32;
         if !page.messages.is_empty() {
             let mut db = self.db()?;
             let tx = db.transaction()?;
@@ -579,8 +663,17 @@ impl Client {
                 Err(e) => return Err(e.into()),
             }
         }
-        let _ = self.flush_outbox().await;
-        Ok(added)
+        let complete = drained
+            && !self.db()?.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pending WHERE packet IS NOT NULL)",
+                [],
+                |r| r.get::<_, bool>(0),
+            )?;
+        if complete && flush {
+            let _ = self.flush_room_updates().await;
+            let _ = self.flush_outbox().await;
+        }
+        Ok((added, complete))
     }
     async fn flush_outbox(&self) -> Result<()> {
         let requests = {
@@ -631,7 +724,7 @@ impl Client {
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
         for seq in pending {
-            if self.send_text(seq).await.is_err() {
+            if let Err(Error::Network(_)) = self.send_queued(seq).await {
                 break;
             }
         }

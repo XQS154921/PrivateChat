@@ -90,7 +90,7 @@ impl Client {
                     UPDATE files SET state='offered', progress=0 WHERE state IN ('partial','saved');
                 ")?;
             } else {
-                copy.execute_batch("DELETE FROM room_early; DELETE FROM room_sent; DELETE FROM messages; DELETE FROM files; DELETE FROM pending WHERE packet IS NOT NULL;")?;
+                copy.execute_batch("DELETE FROM room_early; DELETE FROM room_rejoin; DELETE FROM room_future; DELETE FROM room_files; DELETE FROM room_sent; DELETE FROM messages; DELETE FROM files; DELETE FROM pending WHERE packet IS NOT NULL;")?;
             }
             copy.execute_batch("VACUUM;")?;
         }

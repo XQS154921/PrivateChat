@@ -259,6 +259,19 @@ async fn mark_read(runtime: Runtime<'_>, peer: String, through: i64) -> Reply<()
     runtime.current().mark_read(&peer, through).map_err(explain)
 }
 #[tauri::command]
+async fn change_group(
+    runtime: Runtime<'_>,
+    id: String,
+    action: String,
+    ids: Vec<String>,
+) -> Reply<String> {
+    runtime
+        .current()
+        .change_group(id, action, ids)
+        .await
+        .map_err(explain)
+}
+#[tauri::command]
 async fn create_group(
     runtime: Runtime<'_>,
     title: String,
@@ -824,6 +837,7 @@ pub fn run() {
             history,
             search_history,
             mark_read,
+            change_group,
             create_group,
             respond_group,
             queue_text,
