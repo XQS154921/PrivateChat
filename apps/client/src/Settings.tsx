@@ -118,6 +118,14 @@ export function Settings({ snapshot, remarks, avatar, history, back, customize, 
       </aside>
     <div className="settings-main">
     <div hidden={tab !== 0}>
+    <h2>隐私状态</h2>
+    <section className="trust-summary" aria-label="隐私状态摘要">
+      <div className="trust-summary-head"><span className="trust-summary-icon"><ShieldCheck size={18}/></span><span><strong>{preview ? "演示数据已隔离" : snapshot.mailboxId ? "本机身份已创建" : "等待创建本机身份"}</strong><small>{preview ? "不会连接中继，也不会发送消息" : snapshot.mailboxId ? "私钥和聊天记录保留在本机" : "连接服务器后才能开始加密聊天"}</small></span></div>
+      <div className="trust-summary-grid">
+        <button onClick={() => selectTab(2)}><Server size={16}/><span>连接状态<small>{preview ? "本地预览" : offline ? "中继离线" : snapshot.relayUrl ? "已配置" : "未连接"}</small></span><ChevronRight size={15}/></button>
+        <button onClick={() => selectTab(3)}><HardDrive size={16}/><span>数据与备份<small>{preview ? "演示数据" : "查看恢复入口"}</small></span><ChevronRight size={15}/></button>
+      </div>
+    </section>
     <h2>个性装扮</h2>
     <section className="settings-group">
       <button className="settings-row appearance-entry" onClick={()=>customize("skin")}>

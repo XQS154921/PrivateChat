@@ -153,6 +153,23 @@ button { touch-action: manipulation; }
 .search-box input::placeholder { color: var(--muted); }
 .search-box input::-webkit-search-cancel-button { appearance: none; }
 .search-clear { width: 34px; min-height: 34px; }
+.demo-console {
+  flex: none; margin: 0 20px 14px; padding: 12px; border: 1px solid var(--accent-line); border-radius: 14px;
+  background: linear-gradient(145deg, var(--accent-soft), color-mix(in srgb, var(--surface) 78%, var(--accent-soft)));
+  box-shadow: 0 8px 22px #193b7612;
+}
+.demo-console-head { display: flex; align-items: center; gap: 9px; }
+.demo-console-mark { display: grid; width: 31px; height: 31px; flex: none; place-items: center; border-radius: 10px; background: var(--surface); color: var(--accent); }
+.demo-console-head > div { display: grid; min-width: 0; gap: 2px; }
+.demo-console-head strong { color: var(--ink); font-size: .82rem; }
+.demo-console-head span { color: var(--muted); font-size: .67rem; line-height: 1.35; }
+.demo-live-dot { width: 8px; height: 8px; flex: none; margin-inline-start: auto; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 4px var(--green-soft); }
+.demo-console-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; margin-top: 11px; }
+.demo-console-grid span { padding: 7px 4px; border-radius: 9px; background: #ffffff75; color: var(--muted); font-size: .64rem; text-align: center; }
+.demo-console-grid b { display: block; color: var(--ink); font-size: .88rem; line-height: 1.05; }
+.demo-console-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 9px; }
+.demo-console-actions button { display: inline-flex; min-height: 32px; align-items: center; justify-content: center; gap: 5px; border: 1px solid var(--accent-line); border-radius: 8px; background: var(--surface); color: var(--accent); font-size: .68rem; font-weight: 700; cursor: pointer; }
+.demo-console-actions button:hover, .demo-console-actions button:focus-visible { border-color: var(--accent); background: var(--accent-soft); }
 .contact-list { flex: 1; min-height: 0; padding: 3px 10px 12px; overflow: auto; overscroll-behavior-y: contain; scrollbar-width: thin; }
 .contact-item {
   position: relative;
@@ -245,6 +262,9 @@ button { touch-action: manipulation; }
 .security-strip > div { display: grid; flex: 1; gap: 3px; }
 .security-strip strong { font-size: .85rem; }
 .security-strip > div span { font-size: .75rem; }
+.security-action { flex: none; min-height: 34px; padding: 0 11px; border: 1px solid currentColor; border-radius: 8px; background: transparent; color: inherit; font-size: .72rem; font-weight: 700; cursor: pointer; }
+.security-action:hover, .security-action:focus-visible { background: #ffffff66; }
+.demo-security { background: var(--green-soft); color: var(--green); }
 
 .conversation-body {
   position: relative;

@@ -433,6 +433,16 @@ function App() {
             onClick={() => { setError(""); setToolsOpen(true); }}><Ellipsis size={22}/></button>}
         </div>
       </header>
+      {preview && <div className="security-strip demo-security" role="status">
+        <ShieldCheck size={17} aria-hidden="true"/>
+        <div><strong>演示模式已隔离</strong><span>这里的会话、文件和联系人都是本地样例，不会访问中继。</span></div>
+        <button type="button" className="security-action" onClick={device}>查看设置</button>
+      </div>}
+      {active && !preview && <div className="security-strip" role="status">
+        <ShieldCheck size={17} aria-hidden="true"/>
+        <div><strong>端到端加密会话</strong><span>消息先在本机加密，当前联系人密钥已固定。</span></div>
+        <button type="button" className="security-action" onClick={device}>设备安全</button>
+      </div>}
       {active && remarkOpen && <ContactRemarkEditor key={"remark:" + peer} originalName={active.displayName} remark={activeRemark}
         onCancel={() => setRemarkOpen(false)}
         onSave={value => {
