@@ -1,6 +1,6 @@
 import { HomeScene } from "./appearance/HomeScene";
 import { useEffect, useRef, useState } from "react";
-import { Pin, Send, ContactRound, MessageSquareMore, Plus, Puzzle, Search, Settings2, UserPlus, UsersRound, X } from "lucide-react";
+import { Pin, Send, ContactRound, MessageSquareMore, Plus, Puzzle, Search, Settings2, ShieldCheck, UserPlus, UsersRound, X } from "lucide-react";
 import { Members, type ServerMember, type useMembers } from "./Members";
 import { avatarTone, initial } from "./avatar";
 import { clock, day, preview, type Snapshot } from "./api";
@@ -55,7 +55,7 @@ export function InboxSidebar({
   const [filter, setFilter] = useState("全部");
   const unread = snapshot.contacts.filter(c => c.unread).length;
   const contacts = snapshot.contacts
-    .filter(c => isContacts || filter === "全部" || (filter === "群聊" ? c.members?.length : filter === "未读" ? c.unread : drafts[c.mailboxId]?.trim()))
+    .filter(c => isContacts || filter === "全部" || (filter === "置顶" ? pins.includes(c.mailboxId) : filter === "群聊" ? c.members?.length : filter === "未读" ? c.unread : drafts[c.mailboxId]?.trim()))
     .map(contact => {
       const alias = remarkFor(remarks, contact.mailboxId);
       return { contact, alias, name: alias || contact.displayName };
@@ -108,8 +108,27 @@ export function InboxSidebar({
         {query && <button type="button" className="icon-button search-clear" aria-label="清除搜索"
           onClick={() => onSearch("")}><X size={16} aria-hidden="true"/></button>}
       </div>
+      {preview && <section className="demo-console" aria-label="本地演示控制台">
+        <div className="demo-console-head">
+          <span className="demo-console-mark"><ShieldCheck size={16} aria-hidden="true"/></span>
+          <div>
+            <strong>本地演示</strong>
+            <span>不会连接中继，也不会发送消息</span>
+          </div>
+          <span className="demo-live-dot" aria-label="演示模式已启用"/>
+        </div>
+        <div className="demo-console-grid">
+          <span><b>6</b> 个会话</span>
+          <span><b>3</b> 个入口</span>
+          <span><b>0</b> 次外发</span>
+        </div>
+        <div className="demo-console-actions">
+          <button type="button" onClick={onPlugins}><Puzzle size={14} aria-hidden="true"/>看插件</button>
+          <button type="button" onClick={onDevice}><Settings2 size={14} aria-hidden="true"/>看设置</button>
+        </div>
+      </section>}
       {!isContacts && <div className="inbox-tabs">
-        {["全部","未读","群聊","草稿"].map(label => <button key={label} aria-pressed={filter === label}
+        {["全部","置顶","未读","群聊","草稿"].map(label => <button key={label} aria-pressed={filter === label}
           onClick={() => setFilter(label)}>{label}{label === "未读" && unread > 0 && " " + unread}</button>)}
       </div>}
       <div className="contact-list">

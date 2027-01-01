@@ -7,6 +7,18 @@
 .settings-content h1 { margin: 0; font-size: 1.35rem; }
 .settings-content h2, .contact-group-title { font-size: .82rem; margin: 20px 6px 8px; color: var(--muted); }
 .settings-group { padding: 0 16px; border-radius: 16px; background: var(--surface); border: 1px solid var(--line); }
+.trust-summary { display: grid; gap: 11px; margin-bottom: 24px; padding: 13px; border: 1px solid var(--accent-line); border-radius: 14px; background: linear-gradient(145deg, var(--accent-soft), var(--surface)); }
+.trust-summary-head { display: flex; align-items: center; gap: 10px; }
+.trust-summary-icon { display: grid; width: 34px; height: 34px; flex: none; place-items: center; border-radius: 10px; background: var(--surface); color: var(--green); }
+.trust-summary-head > span:last-child { display: grid; gap: 3px; }
+.trust-summary-head strong { color: var(--ink); font-size: .82rem; }
+.trust-summary-head small { color: var(--muted); font-size: .72rem; line-height: 1.45; }
+.trust-summary-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+.trust-summary-grid button { display: flex; min-width: 0; align-items: center; gap: 7px; padding: 9px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--accent); text-align: left; cursor: pointer; }
+.trust-summary-grid button:hover, .trust-summary-grid button:focus-visible { border-color: var(--accent); background: var(--accent-soft); }
+.trust-summary-grid button > span { display: grid; min-width: 0; flex: 1; gap: 2px; }
+.trust-summary-grid button > span { font-size: .72rem; }
+.trust-summary-grid button small { color: var(--muted); font-size: .65rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .settings-group > * + * { border-top: 1px solid var(--line); }
 .settings-identity, .settings-version, .settings-row {
   display: flex; align-items: center; gap: 12px; padding: 14px 0; text-align: left; color: var(--ink);
